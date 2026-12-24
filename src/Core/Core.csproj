@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TagLibSharp" Version="2.3.0" />
+    <EmbeddedResource Include="Wine/icuuc.dll" LogicalName="icuuc.dll" />
   </ItemGroup>
 </Project>

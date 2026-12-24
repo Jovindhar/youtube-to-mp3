@@ -22,6 +22,10 @@ public sealed class ToolManager(string folder, HttpClient http)
     private const string PicardUrl = "https://github.com/metabrainz/picard/releases/download/release-3.0.6/" + PicardName;
     private const string PicardHash = "832f9990c97217571821ae5136c73b6aee77f0f8f44a1d4007d4d5ab34f6ecf7";
 
+    // Picard can't start without this file. Windows has had it since version 10, but Wine and CrossOver, which
+    // run Windows programs on Mac and Linux, don't. There Picard gets the stand-in from the Wine folder.
+    private const string Icu = "icuuc.dll";
+
     private readonly ResumableDownload _download = new(http, folder);
     private readonly SemaphoreSlim _gettingPicard = new(1);
 
@@ -34,6 +38,9 @@ public sealed class ToolManager(string folder, HttpClient http)
     public string Picard => Path.Combine(folder, "picard", PicardName);
     public string PicardSettings => Path.Combine(folder, "picard", "settings.ini");
     private string CheckedStamp => Path.Combine(folder, "yt-dlp.sha256");
+
+    /// <summary>Whether Picard can run here without help. If not, only the app's own copy will start.</summary>
+    public static bool SystemRunsPicard => File.Exists(Path.Combine(Environment.SystemDirectory, Icu));
 
     private bool HasFfmpeg => File.Exists(Path.Combine(FfmpegFolder, "ffmpeg.exe"))
                            && File.Exists(Path.Combine(FfmpegFolder, "ffprobe.exe"));
@@ -61,12 +68,23 @@ public sealed class ToolManager(string folder, HttpClient http)
         await _gettingPicard.WaitAsync(ct);
         try
         {
-            if (File.Exists(Picard)) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(Picard)!);
-            var temp = await _download.GetAsync(PicardUrl, PicardHash, "Picard (first time only)", status, ct);
-            File.Move(temp, Picard, true);
+            var target = Directory.CreateDirectory(Path.GetDirectoryName(Picard)!).FullName;
+            if (!File.Exists(Picard))
+            {
+                var temp = await _download.GetAsync(PicardUrl, PicardHash, "Picard (first time only)", status, ct);
+                File.Move(temp, Picard, true);
+            }
+            if (!SystemRunsPicard) AddIcu(Path.Combine(target, Icu));
         }
         finally { _gettingPicard.Release(); }
+    }
+
+    private static void AddIcu(string target)
+    {
+        if (File.Exists(target)) return;
+        using var standIn = typeof(ToolManager).Assembly.GetManifestResourceStream(Icu)!;
+        using var file = File.Create(target);
+        standIn.CopyTo(file);
     }
 
     // An update that fails must not stop someone whose installed copy still works.

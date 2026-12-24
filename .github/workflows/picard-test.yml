@@ -5,14 +5,46 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Get Wine
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo mkdir -pm755 /etc/apt/keyrings
+          curl -fsSL https://dl.winehq.org/wine-builds/winehq.key | sudo gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key -
+          . /etc/os-release
+          sudo curl -fsSL -o /etc/apt/sources.list.d/winehq.sources "https://dl.winehq.org/wine-builds/ubuntu/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --install-recommends winehq-stable xvfb xdotool imagemagick > /tmp/apt.log 2>&1 || tail -20 /tmp/apt.log
+      - run: |
+          Xvfb :99 -screen 0 1100x800x24 -nolisten tcp > /dev/null 2>&1 &
+          sleep 1; DISPLAY=:99 WINE=wine t/wine/run.sh
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        script: [window, cancel]
-    runs-on: windows-latest
-    timeout-minutes: 12
+        os: [macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - shell: pwsh
-        run: ./t/${{ matrix.script }}.ps1
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Get Wine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          list() { gh api "repos/$1/releases?per_page=100" --jq '.[]|.tag_name as $t|.assets[]|"\($t) \(.name) \(.size/1048576|floor)MB \(.browser_download_url)"'; }
+          for r in Gcenx/macOS_Wine_builds Gcenx/winecx Kegworks-App/Engines; do echo "== $r"; list $r | cut -d' ' -f1-3 | head -45; done || true
+          [ "$(uname -m)" = arm64 ] && { arch -x86_64 /usr/bin/true && echo "Rosetta is there" || sudo softwareupdate --install-rosetta --agree-to-license; }
+          url=$(list Gcenx/macOS_Wine_builds | grep -E 'wine-(stable|devel)-11\.0[^ ]*\.tar\.xz' | grep -v sha | awk '{print $NF}' | head -1); echo "using $url"
+          mkdir -p /tmp/w && curl -fsSL "$url" | tar -xJ -C /tmp/w
+          echo "WINE=$(find /tmp/w -path '*bin/wine' | head -1)" | tee -a "$GITHUB_ENV"
+      - run: t/wine/run.sh
