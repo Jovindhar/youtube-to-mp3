@@ -50,14 +50,16 @@ public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearc
             // Picard recognises songs by their sound. A music video often sounds different from the album
             // version, so whatever is left is looked up by name, and Picard then fills in the rest.
             var identified = new List<string>();
+            var online = true;
             foreach (var (i, copy) in copies)
             {
                 if (SongTags.Read(copy) is not { ByPicard: false } tags) continue;
                 try
                 {
-                    if (await FindByNameAsync(tags, songs[i].File, ct) is { } match && SongTags.Identify(copy, match)) identified.Add(copy);
+                    if (online && await FindByNameAsync(tags, songs[i].File, ct) is { } match && SongTags.Identify(copy, match)) identified.Add(copy);
                 }
-                catch (HttpRequestException) { results[i] = Unreachable(songs[i].File); }
+                catch (HttpRequestException) { online = false; }
+                if (!online) results[i] = Unreachable(songs[i].File);
             }
             if (identified.Count > 0) await RunPicardAsync(identified, work, ct);
 

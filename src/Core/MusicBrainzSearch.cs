@@ -14,7 +14,8 @@ public sealed record MusicBrainzMatch(string RecordingId, string ReleaseId);
 /// </summary>
 public sealed partial class MusicBrainzSearch(HttpClient http)
 {
-    private const int MaxAttempts = 3;
+    private const int MaxAttempts = 5;
+    private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(10);
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.KebabCaseLower };
 
     /// <summary>MusicBrainz allows one request per second.</summary>
@@ -45,8 +46,8 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
                 orderby artists.Count(name => !credited.Contains(name)),
                         IsOtherVersion(recording),
                         release.Status is not (null or "Official"),
-                        Kind(release, artists),
-                        LengthDifference(recording, length),
+                        Kind(release, titleKey, artists),
+                        !IsAboutAsLong(recording, length),
                         Year(release),
                         Region(release),
                         release.Date
@@ -56,8 +57,9 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
     private static string Query(string artist, string title, TimeSpan length)
     {
         // Songs of about the same length come first, because only the first hundred are returned.
-        var (from, to) = ((int)length.TotalMilliseconds - 10_000, (int)length.TotalMilliseconds + 10_000);
-        return $"+recording:\"{Plain(title)}\" +artist:({Plain(artist).ToLowerInvariant()}) +status:official dur:[{Math.Max(0, from)} TO {to}]";
+        var from = Math.Max(0, (long)(length - Tolerance).TotalMilliseconds);
+        var to = (long)(length + Tolerance).TotalMilliseconds;
+        return $"+recording:\"{Plain(title)}\" +artist:({Plain(artist).ToLowerInvariant()}) +status:official dur:[{from} TO {to}]";
     }
 
     // Characters that mean something in a search are left out. Lower case keeps "and" and "or" ordinary words.
@@ -72,16 +74,11 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
         for (var attempt = 1; ; attempt++)
         {
             await Task.Delay(Pause * attempt, ct);
-            try
+            try { return await http.GetFromJsonAsync<SearchResult>(url, Json, ct) ?? new SearchResult(null); }
+            // It is often too busy to answer, but only for a moment.
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or JsonException or OperationCanceledException)
             {
-                using var response = await http.GetAsync(url, ct);
-                if (response.StatusCode == HttpStatusCode.ServiceUnavailable && attempt < MaxAttempts) continue; // too busy
-                response.EnsureSuccessStatusCode();
-                return await response.Content.ReadFromJsonAsync<SearchResult>(Json, ct) ?? new SearchResult(null);
-            }
-            catch (Exception e) when (e is JsonException || e is OperationCanceledException && !ct.IsCancellationRequested)
-            {
-                throw new HttpRequestException("MusicBrainz did not answer properly.", e);
+                if (attempt == MaxAttempts) throw new HttpRequestException("MusicBrainz could not be reached.", e);
             }
         }
     }
@@ -95,23 +92,23 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
     private static bool IsOtherVersion(Recording recording) =>
         recording.Video == true || OtherVersion().IsMatch(recording.Disambiguation ?? "");
 
-    // The original album has the cover people expect, then the single. Compilations and live albums come last.
-    private static int Kind(Release release, HashSet<string> artists)
+    // The original album has the cover people expect, then the song's own single. Compilations come last.
+    private static int Kind(Release release, string titleKey, HashSet<string> artists)
     {
-        if (release.ArtistCredit is { Count: > 0 } credits && !artists.Overlaps(Credited(credits))) return 4;
+        if (release.ArtistCredit is { Count: > 0 } credits && !artists.Overlaps(Credited(credits))) return 5;
         return (release.ReleaseGroup?.PrimaryType, release.ReleaseGroup?.SecondaryTypes) switch
         {
             ("Album", null or []) => 0,
-            ("Single", null or []) => 1,
+            ("Single", null or []) when SongNames.Key(release.Title) == titleKey => 1,
             ("EP", null or []) => 2,
             (_, ["Soundtrack"]) => 3,
-            _ => 4,
+            ("Single", null or []) => 4, // the other side of another song's single
+            _ => 5,
         };
     }
 
-    private static int LengthDifference(Recording recording, TimeSpan length) =>
-        recording.Length is not { } theirs || length == TimeSpan.Zero ? 1
-        : Math.Abs(theirs - length.TotalMilliseconds) switch { <= 10_000 => 0, <= 30_000 => 1, _ => 2 };
+    private static bool IsAboutAsLong(Recording recording, TimeSpan length) =>
+        Math.Abs((recording.Length ?? 0) - length.TotalMilliseconds) <= Tolerance.TotalMilliseconds;
 
     private static string Year(Release release) => release.Date is { Length: >= 4 } date ? date[..4] : "9999";
 
@@ -122,7 +119,7 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
     private sealed record Recording(string Id, string Title, int? Length, bool? Video, string? Disambiguation,
         IReadOnlyList<Credit>? ArtistCredit, IReadOnlyList<Release>? Releases);
     private sealed record Credit(string Name, string? Joinphrase);
-    private sealed record Release(string Id, string? Status, string? Date, string? Country,
+    private sealed record Release(string Id, string Title, string? Status, string? Date, string? Country,
         IReadOnlyList<Credit>? ArtistCredit, ReleaseGroup? ReleaseGroup);
     private sealed record ReleaseGroup(string? PrimaryType, IReadOnlyList<string>? SecondaryTypes);
 }
