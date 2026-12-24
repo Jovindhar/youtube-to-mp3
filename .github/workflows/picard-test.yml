@@ -6,9 +6,13 @@ permissions:
   contents: read
 jobs:
   probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [probe, hidden]
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
       - shell: pwsh
-        run: ./t/probe.ps1
+        run: ./t/${{ matrix.script }}.ps1

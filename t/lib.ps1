@@ -24,7 +24,7 @@ function Launch($exe, [string[]]$a) {
   [Diagnostics.Process]::Start($p)
 }
 function SendPipe([string[]]$commands) {
-  $name = (Pipes)[0] -replace '^.*\\', ''
+  $name = @(Pipes)[0] -replace '^.*\\', ''
   $c = [IO.Pipes.NamedPipeClientStream]::new('.', $name, [IO.Pipes.PipeDirection]::InOut)
   $c.Connect(5000)
   $bytes = [Text.Encoding]::UTF8.GetBytes(($commands | ForEach-Object { "$_`0" }) -join '')
