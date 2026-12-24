@@ -81,18 +81,19 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
                 }
             }
 
+            string? trouble = null;
             for (var round = 1; round <= MaxRounds && open.Count > 0; round++)
             {
                 // Picard goes by the sound of a song, or by what was found by name in an earlier round.
-                var undisturbed = await RunPicardAsync([.. open.Select(job => job.Copy)], work, ct);
+                trouble = await RunPicardAsync([.. open.Select(job => job.Copy)], work, ct);
                 foreach (var job in open.ToList())
                 {
                     var tags = SongTags.Read(job.Copy);
                     if (tags is { ByPicard: true })
                     {
-                        if (tags.HasArt || undisturbed || round == MaxRounds) Settle(job, Save(job, tags, outputFolder));
+                        if (tags.HasArt || trouble is null || round == MaxRounds) Settle(job, Save(job, tags, outputFolder));
                     }
-                    else if (tags is null || job.SearchedByName && undisturbed) Settle(job, NotRecognised(job));
+                    else if (tags is null || job.SearchedByName && trouble is null) Settle(job, NotRecognised(job));
                 }
                 if (round == MaxRounds) break;
 
@@ -105,12 +106,12 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
                         var match = await FindByNameAsync(tags, job.Song.File, ct);
                         job.SearchedByName = true;
                         if (match is not null) SongTags.Identify(job.Copy, match);
-                        else if (undisturbed) Settle(job, NotRecognised(job));
+                        else if (trouble is null) Settle(job, NotRecognised(job));
                     }
                     catch (HttpRequestException) { break; } // it won't answer for the other songs either
                 }
             }
-            foreach (var job in open.ToList()) Settle(job, new FixResult(FixOutcome.Failed, job.Song.File, Error: Unreachable));
+            foreach (var job in open.ToList()) Settle(job, new FixResult(FixOutcome.Failed, job.Song.File, Error: trouble ?? Unreachable));
         }
         finally
         {
@@ -176,8 +177,8 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
     [GeneratedRegex("Lookup network error for|<Album .*>: ")]
     private static partial Regex NetworkTrouble();
 
-    /// <summary>Lets Picard identify and save the songs. Returns false when it had trouble with the network.</summary>
-    private async Task<bool> RunPicardAsync(IReadOnlyList<string> songs, string work, CancellationToken ct)
+    /// <summary>Lets Picard identify and save the songs. Returns what kept it from doing so, if another try may help.</summary>
+    private async Task<string?> RunPicardAsync(IReadOnlyList<string> songs, string work, CancellationToken ct)
     {
         var settings = Path.Combine(work, "picard.ini");
         var log = Path.Combine(work, "picard.log");
@@ -195,9 +196,10 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         await using var stop = process.StopOn(limit.Token);
         await process.WaitForExitAsync(CancellationToken.None);
         ct.ThrowIfCancellationRequested();
+        // The log comes last, so the songs are saved once it is there, even if Picard then crashes while closing.
+        if (File.Exists(log)) return NetworkTrouble().IsMatch(await File.ReadAllTextAsync(log, ct)) ? Unreachable : null;
         if (limit.IsCancellationRequested) throw new IOException("Picard took too long to answer.");
-        if (process.ExitCode != 0) throw new IOException($"Picard stopped with code {process.ExitCode}.");
-        return !NetworkTrouble().IsMatch(await File.ReadAllTextAsync(log, ct));
+        return $"Picard, which finds names and album art, stopped unexpectedly (code {process.ExitCode}). Try again.";
     }
 
     private static List<string> Arguments(IEnumerable<string> songs, string settings, string log) =>

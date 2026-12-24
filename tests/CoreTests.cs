@@ -188,6 +188,49 @@ public class CoreTests
     }
 
     [Fact]
+    public async Task Songs_are_fixed_even_if_picard_crashes()
+    {
+        using var folder = new TempFolder();
+        byte[] frame = [0xFF, 0xFB, 0x90, 0, .. new byte[413]];
+        var song = folder.Write("song.mp3", [.. frame, .. frame, .. frame]);
+        using (var file = TagLib.File.Create(song)) // as Picard would save it
+        {
+            file.Tag.Performers = ["Adele"];
+            file.Tag.Title = "Hello";
+            file.Tag.MusicBrainzArtistId = file.Tag.MusicBrainzReleaseId = "known";
+            file.Save();
+        }
+
+        var results = new List<FixResult>();
+        await new SongFixer(CrashingPicard(folder), folder.At("work"), Search("{}"))
+            .FixAsync([new SongToFix(song, File.Delete)], folder.At("out"), (_, result) => results.Add(result), default);
+        Assert.Equal([new FixResult(FixOutcome.Fixed, folder.At("out/Adele - Hello.mp3"))], results);
+    }
+
+    /// <summary>Crashes at once the first time, and the second time after it has written its log.</summary>
+    private static string CrashingPicard(TempFolder folder)
+    {
+        if (OperatingSystem.IsWindows())
+            return folder.Write("picard.cmd", Encoding.ASCII.GetBytes("""
+                @if not exist "%~f0.ran" (type nul > "%~f0.ran" & exit /b 5)
+                :next
+                @if not "%~1"=="WRITE_LOGS" (shift & goto next)
+                @type nul > "%~2"
+                @exit /b 5
+                """.ReplaceLineEndings("\r\n")));
+
+        var script = folder.Write("picard", Encoding.ASCII.GetBytes("""
+            #!/bin/sh
+            [ -e "$0.ran" ] || { touch "$0.ran"; exit 5; }
+            while [ "$1" != WRITE_LOGS ]; do shift; done
+            touch "$2"
+            exit 5
+            """));
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        return script;
+    }
+
+    [Fact]
     public void Finds_songs_in_files_and_folders()
     {
         using var folder = new TempFolder();
