@@ -1,0 +1,14 @@
+name: picard-test
+on:
+  push:
+    branches: [picard-test]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        run: ./t/probe.ps1
