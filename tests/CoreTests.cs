@@ -235,6 +235,15 @@ public class CoreTests
     }
 
     [Fact]
+    public async Task First_download_makes_its_folder()
+    {
+        using var folder = new TempFolder();
+        var server = new DroppingServer(new byte[1000], sendsBeforeDropping: int.MaxValue);
+        var download = new ResumableDownload(new HttpClient(server), folder.At("tools"));
+        Assert.True(File.Exists(await download.GetAsync("https://test/file.zip", server.Hash, "test", new Progress<string>(), default)));
+    }
+
+    [Fact]
     public async Task Damaged_download_is_refused()
     {
         using var folder = new TempFolder();

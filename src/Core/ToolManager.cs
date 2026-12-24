@@ -46,8 +46,8 @@ public sealed class ToolManager(string folder, HttpClient http)
 
     /// <summary>
     /// Whether Picard 3 works here. It needs a file that Windows has had since version 10, but Wine and CrossOver,
-    /// which run Windows programs on Mac and Linux, don't. Adding the file is not enough: on Macs Picard 3 then
-    /// starts, but waits forever for its first answer from the internet. Picard 2 works there as it is.
+    /// which run Windows programs on Mac and Linux, don't. Adding the file is not enough: Picard 3 then starts, but
+    /// on the three Macs this was tried on it got no answers from the internet. Picard 2 did, and lacks no file.
     /// </summary>
     public static bool SystemRunsPicard3 => File.Exists(Path.Combine(Environment.SystemDirectory, "icuuc.dll"));
 
@@ -58,8 +58,6 @@ public sealed class ToolManager(string folder, HttpClient http)
 
     public async Task EnsureAsync(IProgress<string> status, CancellationToken ct)
     {
-        Directory.CreateDirectory(folder);
-
         if (!File.Exists(YtDlp)) await UpdateYtDlpAsync(status, ct);
         else if (IsOlderThan(CheckedStamp, YtDlpCheckEvery))
             await TryRefresh(() => UpdateYtDlpAsync(status, ct));

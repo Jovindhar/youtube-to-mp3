@@ -18,6 +18,7 @@ public sealed class ResumableDownload(HttpClient http, string folder)
     /// <summary>Downloads a file, checks it against its SHA-256 and returns where it was put.</summary>
     public async Task<string> GetAsync(string url, string expectedHash, string label, IProgress<string> status, CancellationToken ct)
     {
+        Directory.CreateDirectory(folder);
         // Named by its hash, so an unfinished download is only ever continued with the same file.
         var name = Path.GetFileName(new Uri(url).AbsolutePath);
         var part = Path.Combine(folder, $"{name}-{expectedHash[..12]}.part");
