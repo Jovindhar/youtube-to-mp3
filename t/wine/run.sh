@@ -54,14 +54,21 @@ state() {
 round() {  # $1: its name, $2: the app
   "$(dirname "$WINE")/wineserver" -k; sleep 3; songs; cp "$2" "$c/app/YouTubeToMP3.exe"; before=$(sums)
   $WINE start 'C:\app\YouTubeToMP3.exe' 'C:\in' "$($WINE winepath -w "$out" 2>/dev/null)" > /tmp/app.log 2>&1
+  # Picard's logs are there only for a moment
+  ( while sleep 0.6; do cp "$local"/work/*/picard.log /tmp/picard.log && cp /tmp/picard.log "/tmp/picard-$1-$(cksum < /tmp/picard.log | cut -d' ' -f1).log"; done ) 2> /dev/null & logs=$!
   sleep 20; ps ax | grep -q "[Y]ouTubeToMP3.exe" || { say "$1: the app is not running"; cat /tmp/app.log; shot "$1"; return; }
   for i in $(seq 1 ${MINUTES:-5}0); do
-    sleep 5; cp "$local"/work/*/picard.log /tmp/picard-$1-$i.log 2>/dev/null; text=$(windows)
+    sleep 5; text=$(windows)
     [ $((i % 5)) = 1 ] && say "$1: $(named) of 5 named; Picard processes: $(picards); $(state)"
     grep -A60 Unhandled <<< "$text" && break
     grep -q "Finished: " <<< "$text" && break
   done
   say "$1: $(named) of 5 named; the app says: $(grep -oE "(Finished: |Finding|Waiting|Picard \().*" <<< "$text" | head -1)"; shot "$1"; /tmp/v/bin/python /tmp/tags.py "$out"
+  kill $logs
+  if [ "$(named)" = 0 ]; then  # the app tells the reason on a double-click
+    $WINE 'C:\dump.exe' 'C:\dump.txt' "first song" > /dev/null 2>&1; sleep 3; echo "why the first song failed:"; windows | grep -v WindowsForms
+    $WINE 'C:\dump.exe' 'C:\dump.txt' OK > /dev/null 2>&1
+  fi
   [ "$before" = "$(sums)" ] && echo "originals unchanged" || echo "ORIGINALS CHANGED"
   echo "in the trash: $(ls ~/.Trash ~/.local/share/Trash/files 2>/dev/null | tr '\n' ' ') | left in the work folder: $(find "$local/work" -type f 2>/dev/null | wc -l) | tools: $(ls "$local/tools/picard" | tr '\n' ' ')"
   grep -v "^$" /tmp/app.log | head -12 | cut -c1-200

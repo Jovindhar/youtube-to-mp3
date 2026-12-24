@@ -1,5 +1,5 @@
 // Writes the text of every visible window, and of everything in it, to the file named on the command line.
-// With a second argument, it also clicks the button with that text.
+// With a second argument, it also clicks the button with that text. "first song" double-clicks the first one in the list.
 #include <windows.h>
 #include <stdio.h>
 static HANDLE out;
@@ -12,6 +12,10 @@ static BOOL CALLBACK show(HWND h, LPARAM depth) {
     SendMessageTimeoutW(h, WM_GETTEXT, 32767, (LPARAM)text, SMTO_ABORTIFHUNG, 2000, &r);
     if (!depth || text[0]) { put(depth ? L"  [" : L"WINDOW ["); put(cls); put(L"] "); put(text); put(L"\r\n"); }
     if (depth && button[0] && !lstrcmpW(text, button)) { PostMessageW(h, BM_CLICK, 0, 0); put(L"  CLICKED\r\n"); }
+    if (depth && !lstrcmpW(button, L"first song") && wcsstr(cls, L"SysListView32")) {
+        RECT r; GetWindowRect(h, &r); SetCursorPos(r.left + 40, r.top + 30); Sleep(300);
+        for (int i = 0; i < 2; i++) { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); }
+    }
     if (!depth) EnumChildWindows(h, show, 1);
     return TRUE;
 }

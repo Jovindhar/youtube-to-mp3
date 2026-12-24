@@ -30,4 +30,4 @@ jobs:
           echo "WINE=$w" | tee -a "$GITHUB_ENV"; echo "LIBS=$s/lib" >> "$GITHUB_ENV"
       - run: |
           export DYLD_FALLBACK_LIBRARY_PATH="$LIBS:/usr/lib"
-          RELEASE=v1.0.6 MINUTES=4 bash t/wine/run.sh
+          RELEASE=v1.0.7 MINUTES=4 bash t/wine/run.sh
