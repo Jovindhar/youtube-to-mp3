@@ -247,7 +247,7 @@ public class CoreTests
     private sealed class TempFolder : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory().FullName;
-        public string At(string name) => System.IO.Path.Combine(Path, name);
+        public string At(string name) => System.IO.Path.GetFullPath(name, Path);
 
         public string Write(string name, byte[]? content = null)
         {
