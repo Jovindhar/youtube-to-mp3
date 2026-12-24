@@ -1,6 +1,5 @@
 using System.IO.Compression;
 using System.Text.RegularExpressions;
-using Microsoft.Win32;
 
 namespace YouTubeToMp3.Core;
 
@@ -17,16 +16,13 @@ public sealed class ToolManager(string folder, HttpClient http)
     private const string FfmpegZip = "ffmpeg-master-latest-win64-gpl-shared.zip";
     private const string DenoUrl = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 
-    // One fixed version, because SongFixer relies on how Picard behaves when nobody is there to answer it.
-    // Before changing it, check that the new version still names songs when run that way.
-    private const string PicardVersion = "3.0.6";
-    private const string PicardName = $"MusicBrainz-Picard-{PicardVersion}.exe";
-    private const string PicardUrl = $"https://github.com/metabrainz/picard/releases/download/release-{PicardVersion}/{PicardName}";
-    private const string PicardHash = "832f9990c97217571821ae5136c73b6aee77f0f8f44a1d4007d4d5ab34f6ecf7";
-
-    // Picard can't start without this file. Windows has had it since version 10, but Wine and CrossOver, which
-    // run Windows programs on Mac and Linux, don't. There Picard gets the stand-in from the Wine folder.
-    private const string Icu = "icuuc.dll";
+    // One fixed version each, because SongFixer relies on how Picard behaves when nobody is there to answer it.
+    // Before changing one, check that the new version still names songs when run that way.
+    private static readonly (string Version, string Hash) PicardRelease = SystemRunsPicard3
+        ? ("3.0.6", "832f9990c97217571821ae5136c73b6aee77f0f8f44a1d4007d4d5ab34f6ecf7")
+        : ("2.13.3", "ef3829555bf44a0a5a3e3849e0ae757782693b755e456340f51b36f5a28f732d");
+    private static readonly string PicardName = $"MusicBrainz-Picard-{PicardRelease.Version}.exe";
+    private static readonly string PicardUrl = $"https://github.com/metabrainz/picard/releases/download/release-{PicardRelease.Version}/{PicardName}";
 
     private readonly ResumableDownload _download = new(http, folder);
     private readonly SemaphoreSlim _gettingPicard = new(1);
@@ -44,12 +40,16 @@ public sealed class ToolManager(string folder, HttpClient http)
     /// Where the window of this Picard takes songs. Picard makes the name from its version and from the
     /// BLAKE2b hash (16 bytes) of its settings file as given on the command line: "settings.ini".
     /// </summary>
-    public static string PicardPipe => $"Picard_v{PicardVersion.Replace('.', '-')}_187b655389d9db09141b7aa7c45b7354_pipe_file";
+    public static string PicardPipe => $"Picard_v{PicardRelease.Version.Replace('.', '-')}_187b655389d9db09141b7aa7c45b7354_pipe_file";
 
     private string CheckedStamp => Path.Combine(folder, "yt-dlp.sha256");
 
-    /// <summary>Whether Picard can run here without help. If not, only the app's own copy will start.</summary>
-    public static bool SystemRunsPicard => File.Exists(Path.Combine(Environment.SystemDirectory, Icu));
+    /// <summary>
+    /// Whether Picard 3 works here. It needs a file that Windows has had since version 10, but Wine and CrossOver,
+    /// which run Windows programs on Mac and Linux, don't. Adding the file is not enough: on Macs Picard 3 then
+    /// starts, but waits forever for its first answer from the internet. Picard 2 works there as it is.
+    /// </summary>
+    public static bool SystemRunsPicard3 => File.Exists(Path.Combine(Environment.SystemDirectory, "icuuc.dll"));
 
     private bool HasFfmpeg => File.Exists(Path.Combine(FfmpegFolder, "ffmpeg.exe"))
                            && File.Exists(Path.Combine(FfmpegFolder, "ffprobe.exe"));
@@ -77,37 +77,18 @@ public sealed class ToolManager(string folder, HttpClient http)
         await _gettingPicard.WaitAsync(ct);
         try
         {
-            var target = Directory.CreateDirectory(Path.GetDirectoryName(Picard)!).FullName;
-            if (!File.Exists(Picard))
+            if (File.Exists(Picard)) return;
+            var temp = await _download.GetAsync(PicardUrl, PicardRelease.Hash, "Picard (first time only)", status, ct);
+            var home = Directory.CreateDirectory(Path.GetDirectoryName(Picard)!);
+            File.Move(temp, Picard, true);
+            // What another version left behind, also its settings, because those of Picard 3 don't all suit Picard 2.
+            foreach (var old in home.GetFiles().Where(file => file.Name != PicardName))
             {
-                var temp = await _download.GetAsync(PicardUrl, PicardHash, "Picard (first time only)", status, ct);
-                File.Move(temp, Picard, true);
-            }
-            if (!SystemRunsPicard)
-            {
-                AddIcu(Path.Combine(target, Icu));
-                LeaveOutProcessorQuery();
+                try { old.Delete(); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // its window is open
             }
         }
         finally { _gettingPicard.Release(); }
-    }
-
-    private static void AddIcu(string target)
-    {
-        if (File.Exists(target)) return;
-        using var standIn = typeof(ToolManager).Assembly.GetManifestResourceStream(Icu)!;
-        using var file = File.Create(target);
-        standIn.CopyTo(file);
-    }
-
-    /// <summary>
-    /// Picard asks Windows for the type of processor. On some Macs Wine answers with an empty list, and Picard
-    /// stops with "KeyError: 'Architecture'". When Wine leaves out the part that answers, Picard finds out by itself.
-    /// </summary>
-    private static void LeaveOutProcessorQuery()
-    {
-        if (OperatingSystem.IsWindows())
-            Registry.SetValue($@"HKEY_CURRENT_USER\Software\Wine\AppDefaults\{PicardName}\DllOverrides", "wbemprox", "");
     }
 
     // An update that fails must not stop someone whose installed copy still works.

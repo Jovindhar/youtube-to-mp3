@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace YouTubeToMp3.Core;
@@ -19,13 +20,27 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
 {
     // The release types and countries steer Picard to the original album in its usual edition, because
     // a popular song is also on dozens of compilations.
-    private const string PicardSettings = Picard.NoIntroduction + """
+    private static readonly string[] Preferred = ["Album", "Single", "EP"];
+    private static readonly string[] Discouraged = ["Compilation", "DJ-mix", "Mixtape/Street", "Live", "Remix"];
+    private static readonly string PicardSettings = Picard.NoIntroduction + $"""
         browser_integration=false
-        preferred_release_types=Album, Single, EP
-        discouraged_release_types=Compilation, DJ-mix, Mixtape/Street, Live, Remix
+        preferred_release_types={string.Join(", ", Preferred)}
+        discouraged_release_types={string.Join(", ", Discouraged)}
+        release_type_scores={string.Join(", ", Preferred.Select((type, i) => Score(type, 1 - i / 6.0)).Concat(Discouraged.Select(type => Score(type, 0))))}
         preferred_release_countries=XW, US, GB, XE
         network_transfer_timeout_seconds=60
         """;
+
+    /// <summary>
+    /// Picard 2 wants a score for each release type, from 0 to 1, where Picard 3 has the two lists. This is how Qt
+    /// writes such a pair in a settings file: a list (9) of 2 items, which are a text (10) and a number (6).
+    /// </summary>
+    private static string Score(string type, double score)
+    {
+        var text = Encoding.BigEndianUnicode.GetBytes(type);
+        byte[] pair = [0, 0, 0, 9, 0, 0, 0, 2, 0, 0, 0, 10, 0, 0, 0, (byte)text.Length, .. text, 0, 0, 0, 6, .. BitConverter.GetBytes(score).Reverse()];
+        return $"@Variant({string.Concat(pair.Select(b => $@"\x{b:x2}"))})";
+    }
 
     // MusicBrainz is regularly too busy for a moment, so songs that suffered from it get another chance.
     private const int MaxRounds = 3;

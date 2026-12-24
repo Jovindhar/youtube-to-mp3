@@ -24,7 +24,6 @@ by their sound, or else by an exact match on artist and title. It then saves the
 ## For developers
 
 - `src/Core`: link parsing, helper programs, downloading, and naming songs
-- `src/Core/Wine`: a stand-in for a Windows file that Picard needs and CrossOver doesn't have
 - `src/App`: the WinForms window
 - `tests`: unit tests
 

@@ -626,7 +626,7 @@ internal sealed class MainForm : Form
         _picard.Enabled = false;
         try
         {
-            var installed = ToolManager.SystemRunsPicard ? PicardWindow.FindInstalled() : null;
+            var installed = ToolManager.SystemRunsPicard3 ? PicardWindow.FindInstalled() : null;
             if (installed is null) await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
             _status.Text = "Opening Picard. This can take a few seconds…";
             await PicardWindow.OpenAsync(installed ?? _tools.Picard, installed is null ? _tools.PicardSettings : null, files, _closing.Token);

@@ -174,18 +174,6 @@ public class CoreTests
         await Assert.ThrowsAsync<HttpRequestException>(() => Search(song, timesBusy: 5).FindAsync("Adele", "Hello", TimeSpan.Zero, default));
     }
 
-    [Fact]
-    public async Task Picard_gets_the_file_that_CrossOver_lacks()
-    {
-        using var folder = new TempFolder();
-        var tools = new ToolManager(folder.Path, new HttpClient());
-        folder.Write(tools.Picard); // was downloaded before
-        await tools.EnsurePicardAsync(new Progress<string>(), CancellationToken.None);
-        var standIn = new FileInfo(folder.At("picard/icuuc.dll"));
-        if (ToolManager.SystemRunsPicard) Assert.False(standIn.Exists);
-        else Assert.InRange(standIn.Length, 1000, 10_000);
-    }
-
     private static MusicBrainzSearch Search(string answer, int timesBusy = 0) =>
         new(new HttpClient(new Answer(answer, timesBusy))) { Pause = TimeSpan.Zero };
 

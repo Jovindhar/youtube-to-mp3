@@ -5,7 +5,7 @@ namespace YouTubeToMp3.Core;
 /// <summary>What it takes to start Picard and to send songs to it.</summary>
 public static class Picard
 {
-    /// <summary>Settings that skip the welcome windows Picard shows the first time.</summary>
+    /// <summary>Settings that skip the windows Picard shows the first time: a welcome, or an offer of a newer version.</summary>
     public const string NoIntroduction = """
         [persist]
         setup_wizard_completed=true
@@ -13,6 +13,7 @@ public static class Picard
 
         [setting]
         show_new_user_dialog=false
+        check_for_updates=false
 
         """;
 
