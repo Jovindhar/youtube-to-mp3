@@ -1,0 +1,111 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+using YouTubeToMp3.Core;
+
+namespace YouTubeToMp3;
+
+/// <summary>Opens songs in a MusicBrainz Picard window, for checking or correcting them by hand.</summary>
+internal static class PicardWindow
+{
+    /// <summary>Finds a Picard that was installed on this PC, which has the person's own settings.</summary>
+    public static string? FindInstalled()
+    {
+        IEnumerable<string?> candidates =
+        [
+            InstallFolder(RegistryView.Registry64),
+            InstallFolder(RegistryView.Registry32),
+            Under(Environment.SpecialFolder.ProgramFiles, "MusicBrainz Picard"),
+            Under(Environment.SpecialFolder.ProgramFilesX86, "MusicBrainz Picard"),
+            // The Microsoft Store version is started through this alias.
+            Under(Environment.SpecialFolder.LocalApplicationData, @"Microsoft\WindowsApps"),
+        ];
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    public static async Task OpenAsync(string picard, IReadOnlyList<string> files, CancellationToken ct)
+    {
+        var understandsCommands = UnderstandsCommands(picard);
+        if (understandsCommands && await SendToOpenWindowAsync(files, ct)) return;
+
+        var (arguments, count) = Picard.FirstLaunch(files, understandsCommands);
+        var start = new ProcessStartInfo(picard) { UseShellExecute = false };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        using (Process.Start(start)) { }
+
+        var rest = files.Skip(count).ToList();
+        for (var wait = 0; rest.Count > 0 && wait < 60; wait++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            if (await SendToOpenWindowAsync(rest, ct)) return;
+        }
+        if (rest.Count > 0) throw new IOException($"Picard did not take the last {rest.Count} songs.");
+    }
+
+    /// <summary>
+    /// Sends songs to a Picard window that is already open. Starting Picard again with several files
+    /// is not enough: the open window only receives the first one and the others are lost.
+    /// </summary>
+    private static async Task<bool> SendToOpenWindowAsync(IReadOnlyList<string> files, CancellationToken ct)
+    {
+        var names = Directory.GetFiles(@"\\.\pipe\").Select(path => Path.GetFileName(path))
+            .Where(name => name.StartsWith("Picard_v") && name.EndsWith("_pipe_file"));
+        foreach (var name in names)
+        {
+            try { if (await SendAsync(name, files, ct)) return true; }
+            catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException) { } // it has just closed
+        }
+        return false;
+    }
+
+    private static async Task<bool> SendAsync(string name, IReadOnlyList<string> files, CancellationToken ct)
+    {
+        foreach (var message in Picard.Messages(files))
+        {
+            await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut);
+            await pipe.ConnectAsync(5000, ct);
+            if (!HasWindow(pipe.SafePipeHandle)) return false; // the one that SongFixer runs out of sight
+            await pipe.WriteAsync(message, ct);
+            await pipe.FlushAsync(ct);
+        }
+        return true;
+    }
+
+    private static bool HasWindow(SafePipeHandle pipe)
+    {
+        if (!GetNamedPipeServerProcessId(pipe, out var id)) return false;
+        try
+        {
+            using var process = Process.GetProcessById((int)id);
+            return process.MainWindowHandle != IntPtr.Zero;
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    private static bool UnderstandsCommands(string picard)
+    {
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(picard);
+            return new Version(info.FileMajorPart, info.FileMinorPart) >= new Version(2, 9);
+        }
+        catch (Exception e) when (e is IOException or Win32Exception) { return false; }
+    }
+
+    private static string? InstallFolder(RegistryView view)
+    {
+        using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+        using var key = root.OpenSubKey(@"Software\MusicBrainz\MusicBrainz Picard");
+        return key?.GetValue("InstallDir") is string folder ? Path.Combine(folder, "picard.exe") : null;
+    }
+
+    private static string Under(Environment.SpecialFolder root, string folder) =>
+        Path.Combine(Environment.GetFolderPath(root), folder, "picard.exe");
+}
