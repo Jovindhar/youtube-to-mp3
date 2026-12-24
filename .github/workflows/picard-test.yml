@@ -14,7 +14,7 @@ jobs:
           - { engine: WS12WineCX24.0.7_7, os: macos-15-intel }
           - { engine: WS12WineCX24.0.7_7, os: macos-15 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 13
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -30,4 +30,4 @@ jobs:
           echo "WINE=$w" | tee -a "$GITHUB_ENV"; echo "LIBS=$s/lib" >> "$GITHUB_ENV"
       - run: |
           export DYLD_FALLBACK_LIBRARY_PATH="$LIBS:/usr/lib"
-          PATIENT=1 MINUTES=6 bash t/wine/run.sh
+          RELEASE=v1.0.6 MINUTES=4 bash t/wine/run.sh

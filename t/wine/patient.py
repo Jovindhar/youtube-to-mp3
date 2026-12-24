@@ -1,10 +1,12 @@
 """Stands between the app and MusicBrainz, and asks again when it is busy, so that a test doesn't depend on that.
 
 With "canned" as an argument it makes up the answers for one song, for places where MusicBrainz can't be reached.
+With "stall" it does that too, but leaves the first question about an album without an answer.
 """
 import collections, http.server, json, subprocess, sys, threading, time
 
-CANNED = 'canned' in sys.argv
+STALL = threading.Lock() if 'stall' in sys.argv else None
+CANNED = STALL or 'canned' in sys.argv
 lock, seen, last = threading.Lock(), collections.Counter(), [0.0]
 REL, REC = 'aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000002'
 ARTIST = [{'name': 'Coldplay', 'joinphrase': '', 'artist': {'id': 'aaaaaaaa-0000-4000-8000-000000000003', 'name': 'Coldplay', 'sort-name': 'Coldplay'}}]
@@ -24,6 +26,7 @@ def canned(path):
 
 
 def ask(path, agent):
+    if STALL and '/release/' in path and STALL.acquire(blocking=False): time.sleep(600)
     if CANNED: return 200, 'application/json', json.dumps(canned(path)).encode()
     for _ in range(60):
         with lock:  # MusicBrainz allows one question a second
