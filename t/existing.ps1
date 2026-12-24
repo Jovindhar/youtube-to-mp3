@@ -35,6 +35,6 @@ Start-Sleep 6; State 'picard opened'; Say "in front: $(Front)"; Shot 'picard1'
 Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::AppActivate('YouTube to MP3'); Start-Sleep 1
 $rows[0].GetCurrentPattern($select).RemoveFromSelection(); MouseClick 'Open in Picard'
 Start-Sleep 12; State 'sent the rest'; Say "status: $(Status); in front: $(Front)"; Shot 'picard2'
-SendPipe @("WRITE_LOGS $d\log.txt"); Start-Sleep 3
+SendPipe @("WRITE_LOGS $d\log.txt"); for ($i = 0; $i -lt 90 -and -not (Test-Path "$d\log.txt"); $i++) { Start-Sleep 1 }; Start-Sleep 1
 Say "songs sent to picard: $(@(Select-String -Path "$d\log.txt" -Pattern 'command: LOAD ').Count)"
 Say "settings: $((Get-Content "$env:LOCALAPPDATA\YouTubeToMP3\tools\picard\settings.ini") -join ' ' | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) })"

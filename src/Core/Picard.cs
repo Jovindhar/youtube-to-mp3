@@ -35,7 +35,7 @@ public static class Picard
     public static IEnumerable<byte[]> Messages(IEnumerable<string> files)
     {
         var message = new List<byte>();
-        foreach (var command in files.Select(file => "LOAD " + file).Append("SCAN").Append("SHOW"))
+        foreach (var command in files.Select(file => "LOAD " + file).Prepend("SHOW").Append("SCAN"))
         {
             var bytes = Encoding.UTF8.GetBytes(command + "\0");
             if (message.Count + bytes.Length > MaxMessageBytes)

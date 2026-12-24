@@ -95,7 +95,7 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
     // The original album has the cover people expect, then the song's own single. Compilations come last.
     private static int Kind(Release release, string titleKey, HashSet<string> artists)
     {
-        if (release.ArtistCredit is { Count: > 0 } credits && !artists.Overlaps(Credited(credits))) return 5;
+        if (release.TrackCount > 100 || release.ArtistCredit is { Count: > 0 } credits && !artists.Overlaps(Credited(credits))) return 5;
         return (release.ReleaseGroup?.PrimaryType, release.ReleaseGroup?.SecondaryTypes) switch
         {
             ("Album", null or []) => 0,
@@ -119,7 +119,7 @@ public sealed partial class MusicBrainzSearch(HttpClient http)
     private sealed record Recording(string Id, string Title, int? Length, bool? Video, string? Disambiguation,
         IReadOnlyList<Credit>? ArtistCredit, IReadOnlyList<Release>? Releases);
     private sealed record Credit(string Name, string? Joinphrase);
-    private sealed record Release(string Id, string Title, string? Status, string? Date, string? Country,
+    private sealed record Release(string Id, string Title, string? Status, string? Date, string? Country, int? TrackCount,
         IReadOnlyList<Credit>? ArtistCredit, ReleaseGroup? ReleaseGroup);
     private sealed record ReleaseGroup(string? PrimaryType, IReadOnlyList<string>? SecondaryTypes);
 }

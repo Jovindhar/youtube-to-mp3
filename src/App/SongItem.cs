@@ -22,6 +22,9 @@ internal sealed class SongItem : ListViewItem
     public bool IsDownload => Url is not null;
     public bool Finished => State is ItemState.Done or ItemState.Failed or ItemState.Cancelled;
 
+    /// <summary>True for a download that was saved, but whose name and album art could not be looked for.</summary>
+    public bool NotChecked => State == ItemState.Done && ErrorDetail is not null;
+
     private SongItem(string id, string? url, string title) : base([title, "Waiting"])
     {
         Id = id;

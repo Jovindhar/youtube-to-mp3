@@ -154,7 +154,7 @@ internal sealed class MainForm : Form
             e.Cancel = items.Count == 0;
             play.Enabled = items.Count == 1 && items[0].File is not null;
             fix.Enabled = picard.Enabled = items.Any(i => i.State == ItemState.Done);
-            retry.Enabled = items.Any(i => i.State is ItemState.Failed or ItemState.Cancelled);
+            retry.Enabled = items.Any(CanRetry);
             copy.Enabled = items.Any(i => i.IsDownload);
             cancel.Enabled = items.Any(CanCancelAlone);
         };
@@ -182,7 +182,7 @@ internal sealed class MainForm : Form
         _addMusic.Click += (_, _) => choose.Show(_addMusic, new Point(0, _addMusic.Height));
 
         _cancel.Click += (_, _) => CancelAll();
-        _retry.Click += (_, _) => Retry(Items().Where(i => i.State == ItemState.Failed).ToList());
+        _retry.Click += (_, _) => Retry(Items().Where(i => i.State != ItemState.Cancelled).ToList());
         _clear.Click += (_, _) => ClearFinished();
         _picard.Click += async (_, _) => await OpenInPicardAsync(Selected() is { Count: > 0 } selected ? selected : Items());
         _list.DoubleClick += (_, _) =>
@@ -479,18 +479,21 @@ internal sealed class MainForm : Form
             var songs = batch.Select(i => new SongToFix(i.File!, i.IsDownload ? File.Delete : MoveToRecycleBin)).ToList();
             var results = await _fixer.FixAsync(songs, _settings.OutputFolder, ct);
             foreach (var (item, result) in batch.Zip(results)) ShowResult(item, result);
+            // When none of several songs got through, neither will the ones after them.
+            if (batch.Count > 1 && results.All(r => r.Outcome == FixOutcome.Failed)) FailWaiting(results[0].Error!);
             TrySave(() => _files.SaveHistory(_history));
         }
         catch (OperationCanceledException)
         {
             foreach (var item in batch) StopFixing(item);
         }
-        catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception)
-        {
-            // The rest would run into the same problem, so they are not tried either.
-            foreach (var item in Items().Where(i => i.State is ItemState.WaitingForFix or ItemState.Fixing))
-                ShowResult(item, new FixResult(FixOutcome.Failed, item.File!, Error: e.Message));
-        }
+        catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception) { FailWaiting(e.Message); }
+    }
+
+    private void FailWaiting(string error)
+    {
+        foreach (var item in Items().Where(i => i.State is ItemState.WaitingForFix or ItemState.Fixing))
+            ShowResult(item, new FixResult(FixOutcome.Failed, item.File!, Error: error));
     }
 
     private void ShowResult(SongItem item, FixResult result)
@@ -533,10 +536,13 @@ internal sealed class MainForm : Form
 
     // ---- Retrying, cancelling and clearing ----
 
+    private static bool CanRetry(SongItem item) => item.State is ItemState.Failed or ItemState.Cancelled || item.NotChecked;
+
     private void Retry(IReadOnlyList<SongItem> items)
     {
-        foreach (var item in items.Where(i => i.State is ItemState.Failed or ItemState.Cancelled))
-            item.Set(item.IsDownload ? ItemState.Waiting : ItemState.WaitingForFix, "Waiting");
+        foreach (var item in items.Where(CanRetry))
+            if (item.File is null) item.Set(ItemState.Waiting, "Waiting");
+            else item.Set(ItemState.WaitingForFix, "Waiting", item.IsDownload ? 80 : 0);
         Pump();
         _ = FixWaitingAsync();
     }
@@ -576,15 +582,17 @@ internal sealed class MainForm : Form
         int Count(ItemState state) => items.Count(i => i.State == state);
         var (done, failed) = (Count(ItemState.Done), Count(ItemState.Failed));
         var notRecognised = items.Count(i => i.NotRecognised);
+        var notChecked = items.Count(i => i.NotChecked);
         var active = items.Any(i => !i.Finished);
 
         if (items.Count > 0)
             _status.Text = $"{(active ? "" : "Finished: ")}{done} of {items.Count} done"
                            + (notRecognised > 0 ? $", {notRecognised} not recognised" : "")
+                           + (notChecked > 0 ? $", {notChecked} without a name check" : "")
                            + (failed > 0 ? $", {failed} failed" : "") + _note;
         else if (_adding is null) _status.Text = "Ready" + _note;
         _cancel.Enabled = active || _adding is not null;
-        _retry.Enabled = failed > 0;
+        _retry.Enabled = failed + notChecked > 0;
         _clear.Enabled = done > 0 || Count(ItemState.Cancelled) > 0;
         UpdateProgressBar();
     }
@@ -613,6 +621,9 @@ internal sealed class MainForm : Form
             if (installed is null) await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
             _status.Text = "Opening Picard. This can take a few seconds…";
             await PicardWindow.OpenAsync(installed ?? _tools.Picard, installed is null ? _tools.PicardSettings : null, files, _closing.Token);
+            // The button stays off until the window is there, as a second click would start a second Picard.
+            await Task.Delay(TimeSpan.FromSeconds(8), _closing.Token);
+            UpdateSummary();
         }
         catch (OperationCanceledException) { }
         catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception) { ShowProblem("Picard could not be opened.", e); }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace YouTubeToMp3.Core;
 
@@ -14,7 +15,7 @@ public sealed record FixResult(FixOutcome Outcome, string File, bool HasArt = fa
 /// Names songs, fills in their tags and adds album art by running MusicBrainz Picard out of sight.
 /// Picard works on copies, because its changes cannot be undone and a run may be cancelled half-way.
 /// </summary>
-public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearch search)
+public sealed partial class SongFixer(string picard, string workFolder, MusicBrainzSearch search)
 {
     // The release types and countries steer Picard to the original album in its usual edition, because
     // a popular song is also on dozens of compilations.
@@ -23,7 +24,13 @@ public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearc
         preferred_release_types=Album, Single, EP
         discouraged_release_types=Compilation, DJ-mix, Mixtape/Street, Live, Remix
         preferred_release_countries=XW, US, GB, XE
+        network_transfer_timeout_seconds=60
         """;
+
+    // MusicBrainz is regularly too busy for a moment, so songs that suffered from it get another chance.
+    private const int MaxRounds = 3;
+    private const string Unreachable = "MusicBrainz, where names and album art come from, is too busy or can't be reached. " +
+        "Try again in a few minutes.";
 
     /// <summary>
     /// Fixes a batch of songs. A recognised song that is already in the output folder is replaced;
@@ -45,36 +52,17 @@ public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearc
                 }
             }
 
-            var log = copies.Count > 0 ? await RunPicardAsync(copies.Values, work, ct) : "";
+            var undecided = await IdentifyAsync(copies, songs, work, ct);
 
-            // Picard recognises songs by their sound. A music video often sounds different from the album
-            // version, so whatever is left is looked up by name, and Picard then fills in the rest.
-            var identified = new List<string>();
-            var online = true;
             foreach (var (i, copy) in copies)
-            {
-                if (SongTags.Read(copy) is not { ByPicard: false } tags) continue;
-                try
-                {
-                    if (online && await FindByNameAsync(tags, songs[i].File, ct) is { } match && SongTags.Identify(copy, match)) identified.Add(copy);
-                }
-                catch (HttpRequestException) { online = false; }
-                if (!online) results[i] = Unreachable(songs[i].File);
-            }
-            if (identified.Count > 0) await RunPicardAsync(identified, work, ct);
-
-            foreach (var (i, copy) in copies.Where(c => results[c.Key] is null))
             {
                 var file = songs[i].File;
                 try
                 {
-                    var tags = SongTags.Read(copy);
-                    if (tags is { ByPicard: true, Title: not "" })
-                        results[i] = new FixResult(FixOutcome.Fixed, Place(copy, songs[i], outputFolder, tags), tags.HasArt);
-                    else if (log.Contains($"Lookup network error for '{copy}'"))
-                        results[i] = Unreachable(file);
-                    else
-                        results[i] = new FixResult(FixOutcome.NotRecognised, file);
+                    results[i] = SongTags.Read(copy) is { ByPicard: true, Title: not "" } tags
+                        ? new FixResult(FixOutcome.Fixed, Place(copy, songs[i], outputFolder, tags), tags.HasArt)
+                        : undecided.Contains(i) ? new FixResult(FixOutcome.Failed, file, Error: Unreachable)
+                        : new FixResult(FixOutcome.NotRecognised, file);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
@@ -89,7 +77,37 @@ public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearc
         }
     }
 
-    private static FixResult Unreachable(string file) => new(FixOutcome.Failed, file, Error: "MusicBrainz could not be reached.");
+    /// <summary>Has Picard fill in the tags of every song it can. Returns those it could not finish because of the network.</summary>
+    private async Task<List<int>> IdentifyAsync(Dictionary<int, string> copies, IReadOnlyList<SongToFix> songs, string work, CancellationToken ct)
+    {
+        var undecided = copies.Keys.ToList();
+        var foundByName = new HashSet<int>();
+        for (var round = 1; round <= MaxRounds && undecided.Count > 0; round++)
+        {
+            // Picard goes by the sound of a song, or by what was found by name in an earlier round.
+            var undisturbed = await RunPicardAsync(undecided.Select(i => copies[i]), work, ct);
+            undecided.RemoveAll(i => SongTags.Read(copies[i]) switch
+            {
+                null => true, // damaged, or not a song
+                { ByPicard: true, HasArt: true } => true,
+                { ByPicard: false } when !foundByName.Contains(i) => false,
+                _ => undisturbed,
+            });
+
+            // A music video often sounds different from the album version, so what is left is looked up by name.
+            foreach (var i in undecided.Except(foundByName).ToList())
+            {
+                if (SongTags.Read(copies[i]) is not { ByPicard: false } tags) continue;
+                try
+                {
+                    if (await FindByNameAsync(tags, songs[i].File, ct) is { } match && SongTags.Identify(copies[i], match)) foundByName.Add(i);
+                    else if (undisturbed) undecided.Remove(i);
+                }
+                catch (HttpRequestException) { break; } // it won't answer for the other songs either
+            }
+        }
+        return undecided;
+    }
 
     private async Task<MusicBrainzMatch?> FindByNameAsync(SongTags tags, string file, CancellationToken ct)
     {
@@ -133,8 +151,11 @@ public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearc
         return SongFiles.MoveToFreeName(arrived, folder, name);
     }
 
-    /// <summary>Lets Picard identify and save the songs, and returns its log.</summary>
-    private async Task<string> RunPicardAsync(IEnumerable<string> songs, string work, CancellationToken ct)
+    [GeneratedRegex(@"Network request error for .* code (?:0|429|5\d\d)\)")]
+    private static partial Regex NetworkTrouble();
+
+    /// <summary>Lets Picard identify and save the songs. Returns false when it had trouble with the network.</summary>
+    private async Task<bool> RunPicardAsync(IEnumerable<string> songs, string work, CancellationToken ct)
     {
         var settings = Path.Combine(work, "picard.ini");
         var log = Path.Combine(work, "picard.log");
@@ -157,7 +178,7 @@ public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearc
             throw new IOException("Picard took too long to answer.", e);
         }
         if (process.ExitCode != 0) throw new IOException($"Picard stopped with code {process.ExitCode}.");
-        return File.Exists(log) ? await File.ReadAllTextAsync(log, ct) : "";
+        return !NetworkTrouble().IsMatch(await File.ReadAllTextAsync(log, ct));
     }
 
     private static List<string> Arguments(IEnumerable<string> songs, string settings, string log) =>
