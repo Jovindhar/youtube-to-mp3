@@ -77,25 +77,42 @@ internal static class PicardWindow
         {
             await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut);
             await pipe.ConnectAsync(5000, ct);
-            if (!HasWindow(pipe.SafePipeHandle)) return false; // the one that SongFixer runs out of sight
+            var window = WindowOf(pipe.SafePipeHandle);
+            if (window == IntPtr.Zero) return false; // the one that SongFixer runs out of sight
+            // Picard can do this too, but only once it is done with the songs it already has.
+            if (IsIconic(window)) ShowWindow(window, Restore);
+            SetForegroundWindow(window);
             await pipe.WriteAsync(message, ct);
             await pipe.FlushAsync(ct);
         }
         return true;
     }
 
-    private static bool HasWindow(SafePipeHandle pipe)
+    private static IntPtr WindowOf(SafePipeHandle pipe)
     {
-        if (!GetNamedPipeServerProcessId(pipe, out var id)) return false;
+        if (!GetNamedPipeServerProcessId(pipe, out var id)) return IntPtr.Zero;
         try
         {
             using var process = Process.GetProcessById((int)id);
-            return process.MainWindowHandle != IntPtr.Zero;
+            return process.MainWindowHandle;
         }
-        catch (ArgumentException) { return false; }
+        catch (ArgumentException) { return IntPtr.Zero; }
     }
 
     private const uint AnyProcess = uint.MaxValue;
+    private const int Restore = 9;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr window, int command);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

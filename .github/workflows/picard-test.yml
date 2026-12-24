@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [cancel]
+        script: [window, cancel]
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
