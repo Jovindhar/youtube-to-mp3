@@ -5,46 +5,39 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [window, cancel]
+    runs-on: windows-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-      - name: Get Wine
-        run: |
-          sudo dpkg --add-architecture i386
-          sudo mkdir -pm755 /etc/apt/keyrings
-          curl -fsSL https://dl.winehq.org/wine-builds/winehq.key | sudo gpg --dearmor -o /etc/apt/keyrings/winehq-archive.key -
-          . /etc/os-release
-          sudo curl -fsSL -o /etc/apt/sources.list.d/winehq.sources "https://dl.winehq.org/wine-builds/ubuntu/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources"
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --install-recommends winehq-stable xvfb xdotool imagemagick > /tmp/apt.log 2>&1 || tail -20 /tmp/apt.log
-      - run: |
-          Xvfb :99 -screen 0 1100x800x24 -nolisten tcp > /dev/null 2>&1 &
-          sleep 1; DISPLAY=:99 WINE=wine t/wine/run.sh
+      - shell: pwsh
+        run: ./t/${{ matrix.script }}.ps1
   mac:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+        engine: [stable, WS12WineCX24.0.7_7, WS12WineSikarugir10.0_8]
+    runs-on: macos-26
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
       - name: Get Wine
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          list() { gh api "repos/$1/releases?per_page=100" --jq '.[]|.tag_name as $t|.assets[]|"\($t) \(.name) \(.size/1048576|floor)MB \(.browser_download_url)"'; }
-          for r in Gcenx/macOS_Wine_builds Gcenx/winecx Kegworks-App/Engines; do echo "== $r"; list $r | cut -d' ' -f1-3 | head -45; done || true
-          [ "$(uname -m)" = arm64 ] && { arch -x86_64 /usr/bin/true && echo "Rosetta is there" || sudo softwareupdate --install-rosetta --agree-to-license; }
-          url=$(list Gcenx/macOS_Wine_builds | grep -E 'wine-(stable|devel)-11\.0[^ ]*\.tar\.xz' | grep -v sha | awk '{print $NF}' | head -1); echo "using $url"
-          mkdir -p /tmp/w && curl -fsSL "$url" | tar -xJ -C /tmp/w
-          echo "WINE=$(find /tmp/w -path '*bin/wine' | head -1)" | tee -a "$GITHUB_ENV"
-      - run: t/wine/run.sh
+          mkdir -p /tmp/w /tmp/e
+          curl -fsSL https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz | tar -xJ -C /tmp/w
+          mv /tmp/w/*.app /tmp/w/stable; s=/tmp/w/stable/Contents/Resources/wine; ls $s/lib | grep dylib | tr '\n' ' '
+          if [ "${{ matrix.engine }}" = stable ]; then w=$s/bin/wine; else
+            curl -fsSL https://github.com/Kegworks-App/Engines/releases/download/v1.0/${{ matrix.engine }}.tar.xz | tar -xJ -C /tmp/e
+            find /tmp/e -maxdepth 3 | head -20; w=$(ls -d /tmp/e/*/bin/wine /tmp/e/*/bin/wine64 2>/dev/null | head -1)
+          fi
+          echo "WINE=$w" | tee -a "$GITHUB_ENV"; echo "LIBS=$s/lib" >> "$GITHUB_ENV"
+      - run: |
+          export DYLD_FALLBACK_LIBRARY_PATH="$LIBS:/usr/lib"
+          . t/wine/run.sh

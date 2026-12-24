@@ -629,8 +629,6 @@ internal sealed class MainForm : Form
             if (installed is null) await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
             _status.Text = "Opening Picard. This can take a few seconds…";
             await PicardWindow.OpenAsync(installed ?? _tools.Picard, installed is null ? _tools.PicardSettings : null, files, _closing.Token);
-            // The button stays off until the window is there, as a second click would start a second Picard.
-            await Task.Delay(TimeSpan.FromSeconds(8), _closing.Token);
             UpdateSummary();
         }
         catch (OperationCanceledException) { }

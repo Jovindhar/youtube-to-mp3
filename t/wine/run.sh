@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the app in Wine, on Linux or Mac, with songs that are known by sound, known by name only, or unknown.
-here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd); start=$(date +%s)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); repo=$(cd "$here/../.." && pwd); start=$(date +%s)
 say() { echo "[$(( $(date +%s) - start ))s] $*"; }
 shot() {
   if [ "$(uname)" = Darwin ]; then screencapture -x /tmp/shot.png && sips -s format jpeg -Z 1200 /tmp/shot.png --out /tmp/shot.jpg >/dev/null
@@ -8,7 +8,7 @@ shot() {
   echo "SHOT-BEGIN $1"; base64 < /tmp/shot.jpg | tr -d '\n' | fold -w 4000 | sed 's/^/SHOT /'; echo; echo SHOT-END
 }
 export WINEDEBUG=${WINEDEBUG:-err+module,fixme-all} WINEDLLOVERRIDES='mscoree=;mshtml=' WINEPREFIX=${WINEPREFIX:-$HOME/ptwine}
-say "$($WINE --version) on $(uname -sm)"
+say "$($WINE --version) on $(uname -sm)"; $WINE --version > /dev/null || exit 1
 ( cd "$repo" && dotnet publish src/App -c Release -o /tmp/app 2>&1 | grep -E "error|->" ) &
 ( python3 -m venv /tmp/v && /tmp/v/bin/pip install -q mutagen ) > /dev/null 2>&1 &
 for n in 1 2; do curl -fsSL --retry 5 --retry-all-errors -o /tmp/g$n.mp3 "https://archive.org/download/nineinchnails_ghosts_I_IV/0${n}_Ghosts_I_64kb.mp3" & done
@@ -28,7 +28,8 @@ sums() { find "$c/in" -type f -exec shasum {} \; | sort; }
 before=$(sums)
 $WINE start 'C:\app\YouTubeToMP3.exe' 'C:\in' "$($WINE winepath -w "$out" 2>/dev/null)" > /tmp/app.log 2>&1
 done_() { find "$out" -name "*.mp3" | grep -cE "Ghosts I|Coldplay - Yellow|Toto - Africa|/Adele - Someone"; }
-for i in $(seq 1 ${MINUTES:-6}0); do sleep 6; n=$(done_); p=$(ps ax | grep -c "[P]icard-3.0.6"); [ $((i % 5)) = 1 ] && say "$n of 5 named; Picard processes: $p; $(ls "$local/tools/picard" 2>/dev/null | tr '\n' ' ')"; [ $i = 6 ] && shot busy; [ "$n" -ge 5 ] && [ "$p" = 0 ] && break; done
+sleep 25; ps ax | grep -q "[Y]ouTubeToMP3.exe" || { say "the app is not running"; cat /tmp/app.log; shot failed; exit 1; }
+for i in $(seq 1 ${MINUTES:-5}0); do sleep 6; n=$(done_); p=$(ps ax | grep -c "[P]icard-3.0.6"); [ $((i % 5)) = 1 ] && say "$n of 5 named; Picard processes: $p; $(ls "$local/tools/picard" 2>/dev/null | tr '\n' ' ')"; [ $i = 6 ] && shot busy; [ "$n" -ge 5 ] && [ "$p" = 0 ] && break; done
 sleep 5; shot finished; say "$(done_) of 5 named"
 cat > /tmp/tags.py <<'P'
 import sys, os, mutagen
