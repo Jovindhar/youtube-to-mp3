@@ -88,11 +88,7 @@ public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, s
         foreach (var arg in args) start.ArgumentList.Add(arg);
 
         using var process = Process.Start(start) ?? throw new IOException("The downloader could not be started.");
-        await using var kill = ct.Register(() =>
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
-        });
+        await using var stop = process.StopOn(ct);
 
         var errors = new StringBuilder();
         var readErrors = Task.Run(async () =>

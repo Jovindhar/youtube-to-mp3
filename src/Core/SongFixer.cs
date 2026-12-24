@@ -160,6 +160,7 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         var settings = Path.Combine(work, "picard.ini");
         var log = Path.Combine(work, "picard.log");
         await File.WriteAllTextAsync(settings, PicardSettings, ct);
+        File.Delete(log); // of an earlier round
 
         var start = new ProcessStartInfo(picard) { UseShellExecute = false };
         start.Environment["QT_QPA_PLATFORM"] = "offscreen"; // no window
@@ -169,14 +170,10 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         using var process = Process.Start(start) ?? throw new IOException("Picard could not be started.");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(30) * songs.Count());
-        try { await process.WaitForExitAsync(limit.Token); }
-        catch (OperationCanceledException e)
-        {
-            process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync(CancellationToken.None);
-            ct.ThrowIfCancellationRequested();
-            throw new IOException("Picard took too long to answer.", e);
-        }
+        await using var stop = process.StopOn(limit.Token);
+        await process.WaitForExitAsync(CancellationToken.None);
+        ct.ThrowIfCancellationRequested();
+        if (limit.IsCancellationRequested) throw new IOException("Picard took too long to answer.");
         if (process.ExitCode != 0) throw new IOException($"Picard stopped with code {process.ExitCode}.");
         return !NetworkTrouble().IsMatch(await File.ReadAllTextAsync(log, ct));
     }
