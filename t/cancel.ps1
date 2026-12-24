@@ -11,9 +11,18 @@ function After($t) {
 }
 $null = Launch "$d\app\YouTubeToMP3.exe" @($in)
 WaitForPicard; Click 'Cancel all'; Start-Sleep 1; After 'one second after cancelling'; Start-Sleep 3; After 'four seconds after'; Show 'cancelled'; Shot 'cancelled'
-(Get-Process YouTubeToMP3).CloseMainWindow(); Start-Sleep 3; Say "app closed: $(-not (Get-Process YouTubeToMP3 -ea 0))"
+function CloseWindow { (AppWindow).GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close() }
+function Running { @(Get-Process YouTubeToMP3 -ea 0).Count }
+$p = Get-Process YouTubeToMP3; Say "main window according to Windows: $($p.MainWindowHandle) '$($p.MainWindowTitle)'; the app's own: $((AppWindow).Current.NativeWindowHandle)"
+CloseWindow; 1..6 | ForEach-Object { Say "closed the window, copies still running: $(Running)"; Start-Sleep -Milliseconds 500 }
 # Closing the window in the middle of the work
 $null = Launch "$d\app\YouTubeToMP3.exe" @($in)
-WaitForPicard; $null = (Get-Process YouTubeToMP3).CloseMainWindow(); Start-Sleep 2; Shot 'closing'
-[Windows.Forms.SendKeys]::SendWait('%y'); Start-Sleep 1; After 'one second after closing'; Say "app closed: $(-not (Get-Process YouTubeToMP3 -ea 0))"
-Start-Sleep 2; After 'later'
+WaitForPicard; CloseWindow; Start-Sleep 1; Shot 'closing'
+$yes = $null; $dialog = (AppWindow)
+foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new($A::NameProperty, 'Yes'))) { $yes = $w }
+Say "asks before closing: $($null -ne $yes)"; if ($yes) { $yes.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+1..6 | ForEach-Object { Say "answered Yes, copies still running: $(Running), picard processes: $(Hidden)"; Start-Sleep -Milliseconds 500 }
+After 'after closing'
+# The next start clears up and simply works
+$null = Launch "$d\app\YouTubeToMP3.exe" @($in)
+Start-Sleep 5; WaitDone 150; Show 'started again'; After 'finished'
