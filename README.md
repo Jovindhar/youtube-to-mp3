@@ -5,6 +5,9 @@ fix the names and album art of music you already have.
 
 **Download:** open [the latest release](../../releases/latest) and get `YouTubeToMP3.exe`.
 
+**On a Mac:** there is no Mac version, but the app also runs in
+[CrossOver](https://www.codeweavers.com/crossover).
+
 **Update:** every change to `main` is tested and built automatically, and a new release with the .exe
 appears a few minutes later.
 
@@ -21,6 +24,7 @@ by their sound, or else by an exact match on artist and title. It then saves the
 ## For developers
 
 - `src/Core`: link parsing, helper programs, downloading, and naming songs
+- `src/Core/Wine`: a stand-in for a Windows file that Picard needs and CrossOver doesn't have
 - `src/App`: the WinForms window
 - `tests`: unit tests
 

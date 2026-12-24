@@ -26,6 +26,7 @@ internal static class PicardWindow
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    /// <summary>Returns once the window is there, so that a second call finds it.</summary>
     /// <param name="settings">Where the app's own Picard keeps its settings. Null for one that was installed.</param>
     public static async Task OpenAsync(string picard, string? settings, IReadOnlyList<string> files, CancellationToken ct)
     {
@@ -33,42 +34,54 @@ internal static class PicardWindow
         AllowSetForegroundWindow(AnyProcess);
 
         var understandsCommands = UnderstandsCommands(picard);
-        if (understandsCommands && await SendToOpenWindowAsync(files, ct)) return;
+        if (understandsCommands && await SendToOpenWindowAsync(picard, files, ct)) return;
 
         var (arguments, count) = Picard.FirstLaunch(files, understandsCommands);
         var start = new ProcessStartInfo(picard) { UseShellExecute = false };
         if (settings is not null)
         {
             if (!File.Exists(settings)) await File.WriteAllTextAsync(settings, Picard.NoIntroduction, ct);
+            // Without its folder, because the name of the pipe depends on what is written here.
+            start.WorkingDirectory = Path.GetDirectoryName(settings);
             start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(settings);
+            start.ArgumentList.Add(Path.GetFileName(settings));
         }
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using (Process.Start(start)) { }
 
+        for (var wait = 0; wait < 60 && Running(picard) is { Length: > 0 } running
+            && running.All(p => p.MainWindowHandle == IntPtr.Zero); wait++) await Task.Delay(TimeSpan.FromSeconds(1), ct);
+
         var rest = files.Skip(count).ToList();
-        for (var wait = 0; rest.Count > 0 && wait < 60; wait++)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(2), ct);
-            if (await SendToOpenWindowAsync(rest, ct)) return;
-        }
-        if (rest.Count > 0) throw new IOException($"Picard did not take the last {rest.Count} songs.");
+        if (rest.Count > 0 && !await SendToOpenWindowAsync(picard, rest, ct))
+            throw new IOException($"Picard did not take the last {rest.Count} songs.");
     }
+
+    private static Process[] Running(string picard) => Process.GetProcessesByName(Path.GetFileNameWithoutExtension(picard));
 
     /// <summary>
     /// Sends songs to a Picard window that is already open. Starting Picard again with several files
     /// is not enough: the open window only receives the first one and the others are lost.
     /// </summary>
-    private static async Task<bool> SendToOpenWindowAsync(IReadOnlyList<string> files, CancellationToken ct)
+    private static async Task<bool> SendToOpenWindowAsync(string picard, IReadOnlyList<string> files, CancellationToken ct)
     {
-        var names = Directory.GetFiles(@"\\.\pipe\").Select(path => Path.GetFileName(path))
-            .Where(name => name.StartsWith("Picard_v") && name.EndsWith("_pipe_file"));
-        foreach (var name in names)
+        foreach (var name in Pipes(picard))
         {
             try { if (await SendAsync(name, files, ct)) return true; }
             catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException) { } // it has just closed
         }
         return false;
+    }
+
+    private static IEnumerable<string> Pipes(string picard)
+    {
+        try
+        {
+            return Directory.GetFiles(@"\\.\pipe\").Select(path => Path.GetFileName(path))
+                .Where(name => name.StartsWith("Picard_v") && name.EndsWith("_pipe_file"));
+        }
+        // Wine can't list pipes, but there the app always uses its own Picard.
+        catch (IOException) { return Running(picard).Length > 0 ? [ToolManager.PicardPipe] : []; }
     }
 
     private static async Task<bool> SendAsync(string name, IReadOnlyList<string> files, CancellationToken ct)

@@ -179,7 +179,16 @@ internal sealed class MainForm : Form
         var choose = new ContextMenuStrip();
         choose.Items.Add("Choose songs…", null, async (_, _) => await ChooseMusicAsync(folder: false));
         choose.Items.Add("Choose a folder…", null, async (_, _) => await ChooseMusicAsync(folder: true));
-        _addMusic.Click += (_, _) => choose.Show(_addMusic, new Point(0, _addMusic.Height));
+        const string About = "Fixed copies are saved to the folder above, and your originals stay as they are.\n" +
+            "Songs that are already in that folder are fixed there, and the old versions go to the Recycle Bin.";
+        var tip = new ToolTip();
+        tip.SetToolTip(_addMusic, About);
+        _addMusic.Click += (_, _) =>
+        {
+            tip.SetToolTip(_addMusic, null); // it could cover the menu
+            choose.Show(_addMusic, new Point(0, _addMusic.Height));
+        };
+        choose.Closed += (_, _) => tip.SetToolTip(_addMusic, About);
 
         _cancel.Click += (_, _) => CancelAll();
         _retry.Click += (_, _) => Retry(Items().Where(i => i.State != ItemState.Cancelled).ToList());
@@ -191,8 +200,6 @@ internal sealed class MainForm : Form
             if (item.ErrorDetail is { } error) MessageBox.Show(this, error, item.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             else if (item.File is { } file) OpenWithShell(file);
         };
-        new ToolTip().SetToolTip(_addMusic, "Fixed copies are saved to the folder above, and your originals stay as they are.\n" +
-            "Songs that are already in that folder are fixed there, and the old versions go to the Recycle Bin.");
         _list.ClientSizeChanged += (_, _) => FitColumns();
         Shown += (_, _) => FitColumns();
 
@@ -469,8 +476,7 @@ internal sealed class MainForm : Form
     {
         try
         {
-            if (!File.Exists(_tools.Picard))
-                await _tools.EnsurePicardAsync(new Progress<string>(text => { if (_fixing is not null) _status.Text = text; }), ct);
+            await _tools.EnsurePicardAsync(new Progress<string>(text => { if (_fixing is not null) _status.Text = text; }), ct);
             // Some may have been cancelled during that download.
             batch.RemoveAll(i => i.State != ItemState.WaitingForFix);
             foreach (var item in batch) item.Set(ItemState.Fixing, "Finding its name and album art…", item.IsDownload ? 90 : 50);
@@ -620,12 +626,10 @@ internal sealed class MainForm : Form
         _picard.Enabled = false;
         try
         {
-            var installed = PicardWindow.FindInstalled();
+            var installed = ToolManager.SystemRunsPicard ? PicardWindow.FindInstalled() : null;
             if (installed is null) await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
             _status.Text = "Opening Picard. This can take a few seconds…";
             await PicardWindow.OpenAsync(installed ?? _tools.Picard, installed is null ? _tools.PicardSettings : null, files, _closing.Token);
-            // The button stays off until the window is there, as a second click would start a second Picard.
-            await Task.Delay(TimeSpan.FromSeconds(8), _closing.Token);
             UpdateSummary();
         }
         catch (OperationCanceledException) { }
