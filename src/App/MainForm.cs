@@ -477,15 +477,18 @@ internal sealed class MainForm : Form
             UpdateSummary();
 
             var songs = batch.Select(i => new SongToFix(i.File!, i.IsDownload ? File.Delete : MoveToRecycleBin)).ToList();
-            var results = await _fixer.FixAsync(songs, _settings.OutputFolder, ct);
-            foreach (var (item, result) in batch.Zip(results)) ShowResult(item, result);
+            await _fixer.FixAsync(songs, _settings.OutputFolder, (index, result) =>
+            {
+                ShowResult(batch[index], result);
+                TrySave(() => _files.SaveHistory(_history));
+                UpdateSummary();
+            }, ct);
             // When none of several songs got through, neither will the ones after them.
-            if (batch.Count > 1 && results.All(r => r.Outcome == FixOutcome.Failed)) FailWaiting(results[0].Error!);
-            TrySave(() => _files.SaveHistory(_history));
+            if (batch.Count > 1 && batch.All(i => i.ErrorDetail is not null)) FailWaiting(batch[0].ErrorDetail!);
         }
         catch (OperationCanceledException)
         {
-            foreach (var item in batch) StopFixing(item);
+            foreach (var item in batch.Where(i => !i.Finished)) StopFixing(item);
         }
         catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception) { FailWaiting(e.Message); }
     }

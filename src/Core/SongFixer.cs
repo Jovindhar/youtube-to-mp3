@@ -32,44 +32,70 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
     private const string Unreachable = "MusicBrainz, where names and album art come from, is too busy or can't be reached. " +
         "Try again in a few minutes.";
 
+    /// <summary>A song that is being worked on.</summary>
+    private sealed class Job(int index, SongToFix song, string copy)
+    {
+        public int Index => index;
+        public SongToFix Song => song;
+        public string Copy => copy;
+        public bool SearchedByName { get; set; }
+    }
+
     /// <summary>
-    /// Fixes a batch of songs. A recognised song that is already in the output folder is replaced;
-    /// one from anywhere else is left alone, and its fixed copy is saved to the output folder.
+    /// Fixes a batch of songs, and reports each by its index as soon as it is settled. A recognised song that
+    /// is already in the output folder is replaced; one from anywhere else is left alone, and its fixed copy
+    /// is saved to the output folder.
     /// </summary>
-    public async Task<IReadOnlyList<FixResult>> FixAsync(IReadOnlyList<SongToFix> songs, string outputFolder, CancellationToken ct)
+    public async Task FixAsync(IReadOnlyList<SongToFix> songs, string outputFolder, Action<int, FixResult> report, CancellationToken ct)
     {
         var work = Path.Combine(workFolder, "fix-" + Guid.NewGuid().ToString("N")[..8]);
+        var open = new List<Job>();
+        void Settle(Job job, FixResult result)
+        {
+            open.Remove(job);
+            report(job.Index, result);
+        }
         try
         {
-            var results = new FixResult?[songs.Count];
-            var copies = new Dictionary<int, string>();
             for (var i = 0; i < songs.Count; i++)
             {
-                try { copies[i] = await CopyAsync(songs[i].File, Path.Combine(work, i.ToString()), ct); }
+                try { open.Add(new Job(i, songs[i], await CopyAsync(songs[i].File, Path.Combine(work, i.ToString()), ct))); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    results[i] = new FixResult(FixOutcome.Failed, songs[i].File, Error: e.Message);
+                    report(i, new FixResult(FixOutcome.Failed, songs[i].File, Error: e.Message));
                 }
             }
 
-            var undecided = await IdentifyAsync(copies, songs, work, ct);
-
-            foreach (var (i, copy) in copies)
+            for (var round = 1; round <= MaxRounds && open.Count > 0; round++)
             {
-                var file = songs[i].File;
-                try
+                // Picard goes by the sound of a song, or by what was found by name in an earlier round.
+                var undisturbed = await RunPicardAsync([.. open.Select(job => job.Copy)], work, ct);
+                foreach (var job in open.ToList())
                 {
-                    results[i] = SongTags.Read(copy) is { ByPicard: true, Title: not "" } tags
-                        ? new FixResult(FixOutcome.Fixed, Place(copy, songs[i], outputFolder, tags), tags.HasArt)
-                        : undecided.Contains(i) ? new FixResult(FixOutcome.Failed, file, Error: Unreachable)
-                        : new FixResult(FixOutcome.NotRecognised, file);
+                    var tags = SongTags.Read(job.Copy);
+                    if (tags is { ByPicard: true })
+                    {
+                        if (tags.HasArt || undisturbed || round == MaxRounds) Settle(job, Save(job, tags, outputFolder));
+                    }
+                    else if (tags is null || job.SearchedByName && undisturbed) Settle(job, NotRecognised(job));
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                if (round == MaxRounds) break;
+
+                // A music video often sounds different from the album version, so what is left is looked up by name.
+                foreach (var job in open.Where(job => !job.SearchedByName).ToList())
                 {
-                    results[i] = new FixResult(FixOutcome.Failed, file, Error: e.Message);
+                    if (SongTags.Read(job.Copy) is not { ByPicard: false } tags) continue;
+                    try
+                    {
+                        var match = await FindByNameAsync(tags, job.Song.File, ct);
+                        job.SearchedByName = true;
+                        if (match is not null) SongTags.Identify(job.Copy, match);
+                        else if (undisturbed) Settle(job, NotRecognised(job));
+                    }
+                    catch (HttpRequestException) { break; } // it won't answer for the other songs either
                 }
             }
-            return results!;
+            foreach (var job in open.ToList()) Settle(job, new FixResult(FixOutcome.Failed, job.Song.File, Error: Unreachable));
         }
         finally
         {
@@ -77,36 +103,16 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         }
     }
 
-    /// <summary>Has Picard fill in the tags of every song it can. Returns those it could not finish because of the network.</summary>
-    private async Task<List<int>> IdentifyAsync(Dictionary<int, string> copies, IReadOnlyList<SongToFix> songs, string work, CancellationToken ct)
-    {
-        var undecided = copies.Keys.ToList();
-        var foundByName = new HashSet<int>();
-        for (var round = 1; round <= MaxRounds && undecided.Count > 0; round++)
-        {
-            // Picard goes by the sound of a song, or by what was found by name in an earlier round.
-            var undisturbed = await RunPicardAsync(undecided.Select(i => copies[i]), work, ct);
-            undecided.RemoveAll(i => SongTags.Read(copies[i]) switch
-            {
-                null => true, // damaged, or not a song
-                { ByPicard: true, HasArt: true } => true,
-                { ByPicard: false } when !foundByName.Contains(i) => false,
-                _ => undisturbed,
-            });
+    private static FixResult NotRecognised(Job job) => new(FixOutcome.NotRecognised, job.Song.File);
 
-            // A music video often sounds different from the album version, so what is left is looked up by name.
-            foreach (var i in undecided.Except(foundByName).ToList())
-            {
-                if (SongTags.Read(copies[i]) is not { ByPicard: false } tags) continue;
-                try
-                {
-                    if (await FindByNameAsync(tags, songs[i].File, ct) is { } match && SongTags.Identify(copies[i], match)) foundByName.Add(i);
-                    else if (undisturbed) undecided.Remove(i);
-                }
-                catch (HttpRequestException) { break; } // it won't answer for the other songs either
-            }
+    private static FixResult Save(Job job, SongTags tags, string outputFolder)
+    {
+        if (tags.Title == "") return NotRecognised(job);
+        try { return new FixResult(FixOutcome.Fixed, Place(job.Copy, job.Song, outputFolder, tags), tags.HasArt); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new FixResult(FixOutcome.Failed, job.Song.File, Error: e.Message);
         }
-        return undecided;
     }
 
     private async Task<MusicBrainzMatch?> FindByNameAsync(SongTags tags, string file, CancellationToken ct)
@@ -151,11 +157,12 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         return SongFiles.MoveToFreeName(arrived, folder, name);
     }
 
-    [GeneratedRegex(@"Network request error for .* code (?:0|429|5\d\d)\)")]
+    // Only what Picard gave up on. When a server is busy, it first tries again by itself.
+    [GeneratedRegex("Lookup network error for|<Album .*>: ")]
     private static partial Regex NetworkTrouble();
 
     /// <summary>Lets Picard identify and save the songs. Returns false when it had trouble with the network.</summary>
-    private async Task<bool> RunPicardAsync(IEnumerable<string> songs, string work, CancellationToken ct)
+    private async Task<bool> RunPicardAsync(IReadOnlyList<string> songs, string work, CancellationToken ct)
     {
         var settings = Path.Combine(work, "picard.ini");
         var log = Path.Combine(work, "picard.log");
@@ -169,7 +176,7 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
 
         using var process = Process.Start(start) ?? throw new IOException("Picard could not be started.");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(30) * songs.Count());
+        limit.CancelAfter(TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(30) * songs.Count);
         await using var stop = process.StopOn(limit.Token);
         await process.WaitForExitAsync(CancellationToken.None);
         ct.ThrowIfCancellationRequested();

@@ -18,8 +18,8 @@ CloseWindow; 1..6 | ForEach-Object { Say "closed the window, copies still runnin
 # Closing the window in the middle of the work
 $null = Launch "$d\app\YouTubeToMP3.exe" @($in)
 WaitForPicard; CloseWindow; Start-Sleep 1; Shot 'closing'
-$yes = $null; $dialog = (AppWindow)
-foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new($A::NameProperty, 'Yes'))) { $yes = $w }
+$yes = $A::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.AndCondition]::new(
+  [Windows.Automation.PropertyCondition]::new($A::NameProperty, 'Yes'), [Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty, [Windows.Automation.ControlType]::Button)))
 Say "asks before closing: $($null -ne $yes)"; if ($yes) { $yes.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
 1..6 | ForEach-Object { Say "answered Yes, copies still running: $(Running), picard processes: $(Hidden)"; Start-Sleep -Milliseconds 500 }
 After 'after closing'
