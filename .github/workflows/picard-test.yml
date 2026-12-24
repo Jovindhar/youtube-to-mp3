@@ -10,26 +10,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { engine: WS12WineCX24.0.7_7, os: macos-26 }
-          - { engine: stable, os: macos-15 }
           - { engine: WS12WineSikarugir10.0_8, os: macos-15-intel }
+          - { engine: WS12WineCX24.0.7_7, os: macos-15-intel }
+          - { engine: stable, os: macos-15-intel }
+          - { engine: WS12WineCX24.0.7_7, os: macos-15 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
       - name: Get Wine
         run: |
           mkdir -p /tmp/w /tmp/e
-          curl -fsSL https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz | tar -xJ -C /tmp/w
-          mv /tmp/w/*.app /tmp/w/stable; s=/tmp/w/stable/Contents/Resources/wine; ls $s/lib | grep dylib | tr '\n' ' '
-          if [ "${{ matrix.engine }}" = stable ]; then w=$s/bin/wine; else
-            curl -fsSL https://github.com/Kegworks-App/Engines/releases/download/v1.0/${{ matrix.engine }}.tar.xz | tar -xJ -C /tmp/e
-            find /tmp/e -maxdepth 3 | head -20; w=$(ls -d /tmp/e/*/bin/wine /tmp/e/*/bin/wine64 2>/dev/null | head -1)
-          fi
+          curl -fsSL https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz | tar -xJ -C /tmp/w &
+          [ "${{ matrix.engine }}" = stable ] || curl -fsSL https://github.com/Kegworks-App/Engines/releases/download/v1.0/${{ matrix.engine }}.tar.xz | tar -xJ -C /tmp/e &
+          wait; mv /tmp/w/*.app /tmp/w/stable; s=/tmp/w/stable/Contents/Resources/wine
+          w=$(ls -d /tmp/e/*/bin/wine /tmp/e/*/bin/wine64 2>/dev/null | head -1); w=${w:-$s/bin/wine}
           echo "WINE=$w" | tee -a "$GITHUB_ENV"; echo "LIBS=$s/lib" >> "$GITHUB_ENV"
       - run: |
           export DYLD_FALLBACK_LIBRARY_PATH="$LIBS:/usr/lib"
-          . t/wine/run.sh
+          bash t/wine/diag.sh

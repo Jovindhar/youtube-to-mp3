@@ -1,0 +1,19 @@
+// Writes the text of every visible window, and of everything in it, to the file named on the command line.
+#include <windows.h>
+#include <stdio.h>
+static HANDLE out;
+static void put(const WCHAR *s) { char b[65536]; DWORD n = WideCharToMultiByte(CP_UTF8, 0, s, -1, b, sizeof b, 0, 0); if (n > 1) WriteFile(out, b, n - 1, &n, 0); }
+static BOOL CALLBACK show(HWND h, LPARAM depth) {
+    static WCHAR text[32768]; WCHAR cls[128] = L""; DWORD_PTR r;
+    if (!depth && !IsWindowVisible(h)) return TRUE;
+    text[0] = 0; GetClassNameW(h, cls, 128);
+    SendMessageTimeoutW(h, WM_GETTEXT, 32767, (LPARAM)text, SMTO_ABORTIFHUNG, 2000, &r);
+    if (!depth || text[0]) { put(depth ? L"  [" : L"WINDOW ["); put(cls); put(L"] "); put(text); put(L"\r\n"); }
+    if (!depth) EnumChildWindows(h, show, 1);
+    return TRUE;
+}
+int main(int c, char **v) {
+    out = CreateFileA(v[1], GENERIC_WRITE, 3, 0, CREATE_ALWAYS, 0, 0);
+    if (out == INVALID_HANDLE_VALUE) return 1;
+    EnumWindows(show, 0); CloseHandle(out); return 0;
+}
