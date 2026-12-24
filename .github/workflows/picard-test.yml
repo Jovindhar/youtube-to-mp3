@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [probe, hidden]
+        script: [lookup]
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
