@@ -1,5 +1,6 @@
 #!/bin/bash
 # Runs the app in Wine, on Linux or Mac, with songs that are known by sound, known by name only, or unknown.
+set +e
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); repo=$(cd "$here/../.." && pwd); start=$(date +%s)
 say() { echo "[$(( $(date +%s) - start ))s] $*"; }
 shot() {

@@ -179,15 +179,16 @@ internal sealed class MainForm : Form
         var choose = new ContextMenuStrip();
         choose.Items.Add("Choose songs…", null, async (_, _) => await ChooseMusicAsync(folder: false));
         choose.Items.Add("Choose a folder…", null, async (_, _) => await ChooseMusicAsync(folder: true));
+        const string About = "Fixed copies are saved to the folder above, and your originals stay as they are.\n" +
+            "Songs that are already in that folder are fixed there, and the old versions go to the Recycle Bin.";
         var tip = new ToolTip();
-        tip.SetToolTip(_addMusic, "Fixed copies are saved to the folder above, and your originals stay as they are.\n" +
-            "Songs that are already in that folder are fixed there, and the old versions go to the Recycle Bin.");
+        tip.SetToolTip(_addMusic, About);
         _addMusic.Click += (_, _) =>
         {
-            tip.Active = false; // it would cover the menu
+            tip.SetToolTip(_addMusic, null); // it could cover the menu
             choose.Show(_addMusic, new Point(0, _addMusic.Height));
         };
-        choose.Closed += (_, _) => tip.Active = true;
+        choose.Closed += (_, _) => tip.SetToolTip(_addMusic, About);
 
         _cancel.Click += (_, _) => CancelAll();
         _retry.Click += (_, _) => Retry(Items().Where(i => i.State != ItemState.Cancelled).ToList());
