@@ -8,9 +8,7 @@ public sealed class Settings
         Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "YouTube to MP3");
     public int Bitrate { get; set; } = 192;
     public bool CoverArt { get; set; } = true;
-    public bool SendToPicard { get; set; }
-    public bool PicardScan { get; set; } = true;
-    public string? PicardPath { get; set; }
+    public bool FixNames { get; set; } = true;
 }
 
 /// <summary>Where the app keeps its settings, helper programs and temporary files.</summary>
@@ -34,7 +32,10 @@ public sealed class AppFiles
     public Settings LoadSettings() => Load<Settings>(SettingsFile);
     public void SaveSettings(Settings settings) => Save(SettingsFile, settings);
 
-    /// <summary>Video id to the MP3 it was saved as, so a repeated link is not downloaded twice.</summary>
+    /// <summary>
+    /// Video id, or path of a song that was already on this PC, to the file it was saved as.
+    /// Lets the app skip links and songs it has dealt with before.
+    /// </summary>
     public Dictionary<string, string> LoadHistory() => Load<Dictionary<string, string>>(HistoryFile);
     public void SaveHistory(Dictionary<string, string> history) => Save(HistoryFile, history);
 

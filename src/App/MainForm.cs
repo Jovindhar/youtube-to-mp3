@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using YouTubeToMp3.Core;
 
@@ -8,14 +9,19 @@ internal sealed class MainForm : Form
     // More than a few at once makes YouTube more likely to refuse downloads.
     private const int MaxParallel = 3;
 
+    // Results appear per batch, and starting Picard takes a while, so neither very small nor very large.
+    private const int FixBatchSize = 10;
+
     private readonly AppFiles _files = new();
     private readonly Settings _settings;
     private readonly Dictionary<string, string> _history;
     private readonly ToolManager _tools;
     private readonly Downloader _downloader;
+    private readonly SongFixer _fixer;
     private readonly CancellationTokenSource _closing = new();
 
     private CancellationTokenSource? _adding;
+    private CancellationTokenSource? _fixing;
     private int _running;
     private bool _toolsChecked;
     private string _note = "";
@@ -27,8 +33,10 @@ internal sealed class MainForm : Form
     };
     private readonly TextBox _folder = new() { Dock = DockStyle.Fill, ReadOnly = true };
     private readonly ComboBox _quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
-    private readonly CheckBox _cover = new() { Text = "Add cover art", AutoSize = true };
+    private readonly CheckBox _cover = new() { Text = "Use the video picture as cover", AutoSize = true };
+    private readonly CheckBox _fixNames = new() { Text = "Fix names and add album art", AutoSize = true };
     private readonly Button _download = new() { Text = "Download MP3s", Font = new Font("Segoe UI", 9.75f, FontStyle.Bold) };
+    private readonly Button _addMusic = new() { Text = "Fix music I already have…" };
     private readonly Button _cancel = new() { Text = "Cancel all", Enabled = false };
     private readonly Button _retry = new() { Text = "Retry failed", Enabled = false };
     private readonly Button _clear = new() { Text = "Clear finished", Enabled = false };
@@ -36,25 +44,24 @@ internal sealed class MainForm : Form
     private readonly ProgressBar _progress = new() { Dock = DockStyle.Fill, Height = 14 };
     private readonly Label _status = new() { AutoSize = true, Text = "Ready" };
     private readonly Button _picard = new() { Text = "Open in Picard" };
-    private readonly CheckBox _picardAuto = new() { Text = "Open in Picard when downloads finish", AutoSize = true };
-    private readonly CheckBox _picardScan = new() { Text = "Have Picard identify songs by sound", AutoSize = true };
 
-    public MainForm()
+    public MainForm(string[] music)
     {
         _settings = _files.LoadSettings();
         _history = _files.LoadHistory();
         _files.ClearWork();
-        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("YouTubeToMP3/1.0");
+        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("SongNamer/1.0");
         _tools = new ToolManager(_files.Tools, http);
         _downloader = new Downloader(_tools.YtDlp, _tools.Deno, _tools.FfmpegFolder, _files.Work);
+        _fixer = new SongFixer(_tools.Picard, _files.Work, MusicBrainzSearch.Online());
 
         Text = "YouTube to MP3";
         Font = new Font("Segoe UI", 9f);
         AutoScaleMode = AutoScaleMode.Font;
         AutoScaleDimensions = new SizeF(7f, 15f);
-        ClientSize = new Size(820, 640);
-        MinimumSize = new Size(700, 520);
+        ClientSize = new Size(860, 660);
+        MinimumSize = new Size(760, 540);
         StartPosition = FormStartPosition.CenterScreen;
         using (var icon = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico"))
             if (icon is not null) Icon = new Icon(icon);
@@ -62,11 +69,12 @@ internal sealed class MainForm : Form
         BuildLayout();
         LoadOptions();
         WireEvents();
+        if (music.Length > 0) Shown += async (_, _) => await AddMusicAsync(music);
     }
 
     private void BuildLayout()
     {
-        foreach (var button in (Button[])[_download, _cancel, _retry, _clear, _picard])
+        foreach (var button in (Button[])[_download, _addMusic, _cancel, _retry, _clear, _picard])
         {
             button.AutoSize = true;
             button.Padding = new Padding(8, 3, 8, 3);
@@ -92,7 +100,7 @@ internal sealed class MainForm : Form
         _list.ShowItemToolTips = true;
         _list.HideSelection = false;
         _list.Dock = DockStyle.Fill;
-        _list.Columns.Add("Title", 480);
+        _list.Columns.Add("Song", 480);
         _list.Columns.Add("Status", 300);
         _list.ContextMenuStrip = BuildMenu();
 
@@ -103,15 +111,15 @@ internal sealed class MainForm : Form
             root.RowStyles.Add(new RowStyle(size, value));
             root.Controls.Add(control);
         }
-        Add(Caption("Paste YouTube links here. Videos and playlists both work, as many as you like."));
-        Add(_links, SizeType.Percent, 32);
+        Add(Caption("Paste YouTube links here (videos or playlists), or drop music files and folders anywhere in this window."));
+        Add(_links, SizeType.Percent, 30);
         Add(folderRow);
-        Add(Row(Caption("Quality"), _quality, _cover));
-        Add(Row(_download, _cancel, _retry, _clear));
-        Add(_list, SizeType.Percent, 68);
+        Add(Row(Caption("Quality"), _quality, _cover, _fixNames));
+        Add(Row(_download, _addMusic, _cancel, _retry, _clear));
+        Add(_list, SizeType.Percent, 70);
         Add(_progress);
         Add(_status);
-        Add(Row(_picard, _picardAuto, _picardScan));
+        Add(Row(_picard, Caption("Check or correct songs by hand. Select songs in the list to open only those.")));
         Controls.Add(root);
         ActiveControl = _links;
     }
@@ -134,20 +142,21 @@ internal sealed class MainForm : Form
     {
         var menu = new ContextMenuStrip();
         var play = menu.Items.Add("Play", null, (_, _) => { if (Selected().FirstOrDefault()?.File is { } f) OpenWithShell(f); });
-        var picard = menu.Items.Add("Open in Picard", null, async (_, _) => await SendToPicardAsync(Selected(), true));
-        var retry = menu.Items.Add("Retry", null, async (_, _) => await RetryAsync(Selected()));
+        var fix = menu.Items.Add("Fix name and album art", null, (_, _) => FixAgain(Selected()));
+        var picard = menu.Items.Add("Open in Picard", null, async (_, _) => await OpenInPicardAsync(Selected()));
+        var retry = menu.Items.Add("Retry", null, (_, _) => Retry(Selected()));
         var copy = menu.Items.Add("Copy link", null, (_, _) =>
-            Clipboard.SetText(string.Join(Environment.NewLine, Selected().Select(i => i.Url))));
+            Clipboard.SetText(string.Join(Environment.NewLine, Selected().Where(i => i.IsDownload).Select(i => i.Url))));
         var cancel = menu.Items.Add("Cancel", null, (_, _) => CancelItems(Selected()));
         menu.Opening += (_, e) =>
         {
             var items = Selected();
             e.Cancel = items.Count == 0;
-            play.Enabled = items.Count == 1 && items[0].State == ItemState.Done;
-            picard.Enabled = items.Any(i => i.State == ItemState.Done);
-            retry.Enabled = items.Any(i => i.State is ItemState.Failed or ItemState.Cancelled);
-            copy.Enabled = items.Count > 0;
-            cancel.Enabled = items.Any(i => !i.Finished);
+            play.Enabled = items.Count == 1 && items[0].File is not null;
+            fix.Enabled = picard.Enabled = items.Any(i => i.State == ItemState.Done);
+            retry.Enabled = items.Any(CanRetry);
+            copy.Enabled = items.Any(i => i.IsDownload);
+            cancel.Enabled = items.Any(CanCancelAlone);
         };
         return menu;
     }
@@ -157,41 +166,55 @@ internal sealed class MainForm : Form
         _folder.Text = _settings.OutputFolder;
         _quality.SelectedIndex = _settings.Bitrate switch { 128 => 0, 320 => 2, _ => 1 };
         _cover.Checked = _settings.CoverArt;
-        _picardAuto.Checked = _settings.SendToPicard;
-        _picardScan.Checked = _settings.PicardScan;
+        _fixNames.Checked = _settings.FixNames;
     }
 
     private void WireEvents()
     {
         _quality.SelectedIndexChanged += (_, _) => SaveOptions();
         _cover.CheckedChanged += (_, _) => SaveOptions();
-        _picardScan.CheckedChanged += (_, _) => SaveOptions();
-        _picardAuto.CheckedChanged += (_, _) =>
-        {
-            if (_picardAuto.Checked && LocatePicard() is null) _picardAuto.Checked = false;
-            SaveOptions();
-        };
+        _fixNames.CheckedChanged += (_, _) => SaveOptions();
         _download.Click += async (_, _) => await AddLinksAsync();
+
+        var choose = new ContextMenuStrip();
+        choose.Items.Add("Choose songs…", null, async (_, _) => await ChooseMusicAsync(folder: false));
+        choose.Items.Add("Choose a folder…", null, async (_, _) => await ChooseMusicAsync(folder: true));
+        _addMusic.Click += (_, _) => choose.Show(_addMusic, new Point(0, _addMusic.Height));
+
         _cancel.Click += (_, _) => CancelAll();
-        _retry.Click += async (_, _) => await RetryAsync(Items().Where(i => i.State == ItemState.Failed).ToList());
+        _retry.Click += (_, _) => Retry(Items().Where(i => i.State != ItemState.Cancelled).ToList());
         _clear.Click += (_, _) => ClearFinished();
-        _picard.Click += async (_, _) => await SendToPicardAsync(Items(), true);
+        _picard.Click += async (_, _) => await OpenInPicardAsync(Selected() is { Count: > 0 } selected ? selected : Items());
         _list.DoubleClick += (_, _) =>
         {
             if (Selected().FirstOrDefault() is not { } item) return;
-            if (item.File is { } file) OpenWithShell(file);
-            else if (item.ErrorDetail is { } error) MessageBox.Show(this, error, item.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (item.ErrorDetail is { } error) MessageBox.Show(this, error, item.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (item.File is { } file) OpenWithShell(file);
         };
+        new ToolTip().SetToolTip(_addMusic, "Fixed copies are saved to the folder above, and your originals stay as they are.\n" +
+            "Songs that are already in that folder are fixed there, and the old versions go to the Recycle Bin.");
         _list.ClientSizeChanged += (_, _) => FitColumns();
         Shown += (_, _) => FitColumns();
+
+        foreach (var target in (Control[])[this, _links, _list])
+        {
+            target.AllowDrop = true;
+            target.DragEnter += (_, e) =>
+            {
+                if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true) e.Effect = DragDropEffects.Copy;
+            };
+            target.DragDrop += async (_, e) =>
+            {
+                if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) await AddMusicAsync(paths);
+            };
+        }
     }
 
     private void SaveOptions()
     {
         _settings.Bitrate = _quality.SelectedIndex switch { 0 => 128, 2 => 320, _ => 192 };
         _settings.CoverArt = _cover.Checked;
-        _settings.SendToPicard = _picardAuto.Checked;
-        _settings.PicardScan = _picardScan.Checked;
+        _settings.FixNames = _fixNames.Checked;
         TrySave(() => _files.SaveSettings(_settings));
     }
 
@@ -229,7 +252,7 @@ internal sealed class MainForm : Form
             {
                 if (link.Kind == LinkKind.Video)
                 {
-                    if (AddItem(link.Id, link.Url, link.Url)) added++;
+                    if (AddItem(SongItem.ForVideo(link.Id, link.Url, link.Url))) added++;
                     else duplicates++;
                     continue;
                 }
@@ -237,7 +260,7 @@ internal sealed class MainForm : Form
                 try
                 {
                     foreach (var entry in await _downloader.ListPlaylistAsync(link.Url, _adding.Token))
-                        if (AddItem(entry.Id, new YouTubeLink(LinkKind.Video, entry.Id).Url, entry.Title)) added++;
+                        if (AddItem(SongItem.ForVideo(entry.Id, new YouTubeLink(LinkKind.Video, entry.Id).Url, entry.Title))) added++;
                         else duplicates++;
                 }
                 catch (DownloadException) { failedPlaylists.Add(link.Url); }
@@ -257,7 +280,7 @@ internal sealed class MainForm : Form
         {
             if (!_closing.IsCancellationRequested) _status.Text = "Cancelled.";
         }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+        catch (Exception e) when (e is Win32Exception or IOException)
         {
             ShowProblem("The downloader could not be started. Your antivirus may be blocking it.", e);
         }
@@ -273,10 +296,10 @@ internal sealed class MainForm : Form
         }
     }
 
-    private bool AddItem(string id, string url, string title)
+    private bool AddItem(SongItem item)
     {
-        if (Items().Any(i => i.Id == id)) return false;
-        _list.Items.Add(new DownloadItem(id, url, title));
+        if (Items().Any(i => i.Id == item.Id)) return false;
+        _list.Items.Add(item);
         return true;
     }
 
@@ -294,64 +317,102 @@ internal sealed class MainForm : Form
             return true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException
-                                      or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception e) when (IsSetupProblem(e))
         {
-            ShowProblem("Setup could not finish. Check your internet connection and try again.", e);
+            ShowProblem("Setup could not finish. Check your internet connection and try again. It continues where it stopped.", e);
             return false;
         }
     }
 
-    // ---- Queue ----
+    private static bool IsSetupProblem(Exception e) =>
+        e is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException;
 
-    private List<DownloadItem> Items() => [.. _list.Items.Cast<DownloadItem>()];
-    private List<DownloadItem> Selected() => [.. _list.SelectedItems.Cast<DownloadItem>()];
+    // ---- Adding music from this PC ----
 
-    /// <summary>Starts waiting items while there is room, then refreshes the summary.</summary>
+    private async Task ChooseMusicAsync(bool folder)
+    {
+        if (folder)
+        {
+            using var dialog = new FolderBrowserDialog { UseDescriptionForTitle = true, Description = "Choose a folder of music to fix" };
+            if (dialog.ShowDialog(this) == DialogResult.OK) await AddMusicAsync([dialog.SelectedPath]);
+        }
+        else
+        {
+            using var dialog = new OpenFileDialog
+            {
+                Title = "Choose songs to fix", Multiselect = true, Filter = $"Music|{SongFiles.DialogPattern}",
+            };
+            if (dialog.ShowDialog(this) == DialogResult.OK) await AddMusicAsync(dialog.FileNames);
+        }
+    }
+
+    private async Task AddMusicAsync(IReadOnlyList<string> paths)
+    {
+        _status.Text = "Looking for music…";
+        var found = await Task.Run(() => SongFiles.Find(paths));
+        if (IsDisposed) return;
+
+        var listed = Items().Select(i => i.File ?? i.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var items = found.Where(file => !listed.Contains(file)).Select(SongItem.ForFile).ToArray();
+        foreach (var item in items)
+            if (_history.TryGetValue(item.Id, out var saved) && File.Exists(saved))
+                item.Set(ItemState.Done, "Already fixed", 100, saved);
+        _list.BeginUpdate();
+        _list.Items.AddRange(items);
+        _list.EndUpdate();
+
+        UpdateSummary();
+        if (found.Count == 0) _status.Text = "No music was found there.";
+        await FixWaitingAsync();
+    }
+
+    // ---- Downloading ----
+
+    private List<SongItem> Items() => [.. _list.Items.Cast<SongItem>()];
+    private List<SongItem> Selected() => [.. _list.SelectedItems.Cast<SongItem>()];
+
+    /// <summary>Starts waiting downloads while there is room, then refreshes the summary.</summary>
     private void Pump()
     {
         foreach (var item in Items().Where(i => i.State == ItemState.Waiting))
         {
             if (_running >= MaxParallel) break;
-            _ = RunItemAsync(item);
+            _ = DownloadAsync(item);
         }
         UpdateSummary();
     }
 
-    private async Task RunItemAsync(DownloadItem item)
+    private async Task DownloadAsync(SongItem item)
     {
         _running++;
         item.Cancel = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
-        item.Set(ItemState.Working, "Starting…");
+        item.Set(ItemState.Downloading, "Starting…");
         var folder = _settings.OutputFolder;
         try
         {
-            if (_history.TryGetValue(item.Id, out var saved) && File.Exists(saved)
-                && string.Equals(Path.GetDirectoryName(saved), Path.TrimEndingDirectorySeparator(folder), StringComparison.OrdinalIgnoreCase))
+            if (_history.TryGetValue(item.Id, out var saved) && File.Exists(saved) && SongFiles.IsInside(saved, folder))
             {
-                item.SetTitle(Path.GetFileNameWithoutExtension(saved));
-                item.Set(ItemState.Done, "Already downloaded", 100, saved);
+                Downloaded(item, saved, "Already downloaded");
                 return;
             }
 
             var progress = new Progress<DownloadUpdate>(update =>
             {
-                if (item.State != ItemState.Working) return; // a late report after the item ended
+                if (item.State != ItemState.Downloading) return; // a late report after the download ended
                 if (update.Title is { } title) item.SetTitle(title);
                 if (update.Percent is { } percent)
                 {
-                    item.Set(ItemState.Working, update.Converting ? "Converting to MP3…" : $"Downloading {percent:0}%", percent);
+                    item.Set(ItemState.Downloading, update.Converting ? "Converting to MP3…" : $"Downloading {percent:0}%", percent * 0.8);
                     UpdateProgressBar();
                 }
             });
-            var file = await _downloader.DownloadAsync(item.Url, folder, _settings.Bitrate, _settings.CoverArt, progress, item.Cancel.Token);
-            _history[item.Id] = file;
-            TrySave(() => _files.SaveHistory(_history));
-            item.Set(ItemState.Done, "Done", 100, file);
+            var file = await _downloader.DownloadAsync(item.Url!, folder, _settings.Bitrate, _settings.CoverArt, progress, item.Cancel.Token);
+            Remember(item, file);
+            Downloaded(item, file, "Done");
         }
         catch (OperationCanceledException) { item.Set(ItemState.Cancelled, "Cancelled"); }
         catch (DownloadException e) { item.Set(ItemState.Failed, e.Message, error: e.Detail); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
         {
             item.Set(ItemState.Failed, "Could not save the file", error: e.Message);
         }
@@ -364,27 +425,147 @@ internal sealed class MainForm : Form
 
         if (_closing.IsCancellationRequested) return;
         Pump();
-        if (_running == 0 && _settings.SendToPicard) await SendToPicardAsync(Items().Where(i => !i.SentToPicard).ToList(), false);
+        await FixWaitingAsync();
     }
 
-    private async Task RetryAsync(IReadOnlyList<DownloadItem> items)
+    private void Downloaded(SongItem item, string file, string status)
     {
-        foreach (var item in items.Where(i => i.State is ItemState.Failed or ItemState.Cancelled))
-            item.Set(ItemState.Waiting, "Waiting");
-        await Task.Yield();
-        Pump();
+        var fixedBefore = _history.ContainsKey(file);
+        if (_settings.FixNames && !fixedBefore) item.Set(ItemState.WaitingForFix, "Saved. Name and album art are next", 80, file);
+        else item.Set(ItemState.Done, status, 100, file);
     }
+
+    private void Remember(SongItem item, string file)
+    {
+        _history[item.Id] = file;
+        TrySave(() => _files.SaveHistory(_history));
+    }
+
+    // ---- Names and album art ----
+
+    /// <summary>Fixes everything that is waiting for it, one batch after another.</summary>
+    private async Task FixWaitingAsync()
+    {
+        if (_fixing is not null) return; // the loop below picks up new songs by itself
+        _fixing = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        try
+        {
+            while (Items().Where(i => i.State == ItemState.WaitingForFix).Take(FixBatchSize).ToList() is { Count: > 0 } batch)
+            {
+                await FixAsync(batch, _fixing.Token);
+                if (_closing.IsCancellationRequested) return;
+                UpdateSummary();
+            }
+        }
+        finally
+        {
+            _fixing.Dispose();
+            _fixing = null;
+        }
+        UpdateSummary();
+    }
+
+    private async Task FixAsync(List<SongItem> batch, CancellationToken ct)
+    {
+        try
+        {
+            if (!File.Exists(_tools.Picard))
+                await _tools.EnsurePicardAsync(new Progress<string>(text => { if (_fixing is not null) _status.Text = text; }), ct);
+            // Some may have been cancelled during that download.
+            batch.RemoveAll(i => i.State != ItemState.WaitingForFix);
+            foreach (var item in batch) item.Set(ItemState.Fixing, "Finding its name and album art…", item.IsDownload ? 90 : 50);
+            UpdateSummary();
+
+            var songs = batch.Select(i => new SongToFix(i.File!, i.IsDownload ? File.Delete : MoveToRecycleBin)).ToList();
+            await _fixer.FixAsync(songs, _settings.OutputFolder, (index, result) =>
+            {
+                ShowResult(batch[index], result);
+                TrySave(() => _files.SaveHistory(_history));
+                UpdateSummary();
+            }, ct);
+            // When none of several songs got through, neither will the ones after them.
+            if (batch.Count > 1 && batch.All(i => i.ErrorDetail is not null)) FailWaiting(batch[0].ErrorDetail!);
+        }
+        catch (OperationCanceledException)
+        {
+            foreach (var item in batch.Where(i => !i.Finished)) StopFixing(item);
+        }
+        catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception) { FailWaiting(e.Message); }
+    }
+
+    private void FailWaiting(string error)
+    {
+        foreach (var item in Items().Where(i => i.State is ItemState.WaitingForFix or ItemState.Fixing))
+            ShowResult(item, new FixResult(FixOutcome.Failed, item.File!, Error: error));
+    }
+
+    private void ShowResult(SongItem item, FixResult result)
+    {
+        switch (result.Outcome)
+        {
+            case FixOutcome.Fixed:
+                _history[item.Id] = result.File;
+                _history[result.File] = result.File; // so that adding the folder later skips it
+                item.Set(ItemState.Done, result.HasArt ? "Done" : "Done, but no album art was found", 100, result.File);
+                break;
+            case FixOutcome.NotRecognised:
+                item.Set(ItemState.Done, item.IsDownload ? "Saved, but the song was not recognised" : "Not recognised, so left as it was",
+                    100, notRecognised: true);
+                break;
+            case FixOutcome.Failed when item.IsDownload:
+                item.Set(ItemState.Done, "Saved, but its name could not be checked", 100, error: result.Error);
+                break;
+            default:
+                item.Set(ItemState.Failed, "Could not be fixed. Double-click for details", error: result.Error);
+                break;
+        }
+    }
+
+    private static void StopFixing(SongItem item)
+    {
+        if (item.IsDownload) item.Set(ItemState.Done, "Saved. Name and album art were not checked", 100);
+        else item.Set(ItemState.Cancelled, "Cancelled");
+    }
+
+    private void FixAgain(IReadOnlyList<SongItem> items)
+    {
+        foreach (var item in items.Where(i => i.State == ItemState.Done && File.Exists(i.File)))
+            item.Set(ItemState.WaitingForFix, "Waiting", item.IsDownload ? 80 : 0);
+        _ = FixWaitingAsync();
+    }
+
+    private static void MoveToRecycleBin(string file) => Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file,
+        Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+
+    // ---- Retrying, cancelling and clearing ----
+
+    private static bool CanRetry(SongItem item) => item.State is ItemState.Failed or ItemState.Cancelled || item.NotChecked;
+
+    private void Retry(IReadOnlyList<SongItem> items)
+    {
+        foreach (var item in items.Where(CanRetry))
+            if (item.File is null) item.Set(ItemState.Waiting, "Waiting");
+            else item.Set(ItemState.WaitingForFix, "Waiting", item.IsDownload ? 80 : 0);
+        Pump();
+        _ = FixWaitingAsync();
+    }
+
+    // Songs being fixed go through Picard together, so one of them cannot be stopped by itself.
+    private static bool CanCancelAlone(SongItem item) =>
+        item.State is ItemState.Waiting or ItemState.Downloading or ItemState.WaitingForFix;
 
     private void CancelAll()
     {
         _adding?.Cancel();
         CancelItems(Items());
+        _fixing?.Cancel();
     }
 
-    private void CancelItems(IReadOnlyList<DownloadItem> items)
+    private void CancelItems(IReadOnlyList<SongItem> items)
     {
         // Waiting items first, otherwise a cancelled download would let the next one start.
         foreach (var item in items.Where(i => i.State == ItemState.Waiting)) item.Set(ItemState.Cancelled, "Cancelled");
+        foreach (var item in items.Where(i => i.State == ItemState.WaitingForFix)) StopFixing(item);
         foreach (var item in items) item.Cancel?.Cancel();
         UpdateSummary();
     }
@@ -403,14 +584,18 @@ internal sealed class MainForm : Form
         var items = Items();
         int Count(ItemState state) => items.Count(i => i.State == state);
         var (done, failed) = (Count(ItemState.Done), Count(ItemState.Failed));
+        var notRecognised = items.Count(i => i.NotRecognised);
+        var notChecked = items.Count(i => i.NotChecked);
         var active = items.Any(i => !i.Finished);
 
         if (items.Count > 0)
-            _status.Text = (active ? $"{done} of {items.Count} done" : $"Finished: {done} of {items.Count} saved")
+            _status.Text = $"{(active ? "" : "Finished: ")}{done} of {items.Count} done"
+                           + (notRecognised > 0 ? $", {notRecognised} not recognised" : "")
+                           + (notChecked > 0 ? $", {notChecked} without a name check" : "")
                            + (failed > 0 ? $", {failed} failed" : "") + _note;
         else if (_adding is null) _status.Text = "Ready" + _note;
         _cancel.Enabled = active || _adding is not null;
-        _retry.Enabled = failed > 0;
+        _retry.Enabled = failed + notChecked > 0;
         _clear.Enabled = done > 0 || Count(ItemState.Cancelled) > 0;
         UpdateProgressBar();
     }
@@ -422,65 +607,37 @@ internal sealed class MainForm : Form
             : (int)Math.Clamp(items.Average(i => i.Finished ? 100 : i.Percent), 0, 100);
     }
 
-    // ---- MusicBrainz Picard ----
+    // ---- Picard's own window ----
 
-    private async Task SendToPicardAsync(IReadOnlyList<DownloadItem> items, bool asked)
+    private async Task OpenInPicardAsync(IReadOnlyList<SongItem> items)
     {
-        var ready = items.Where(i => i.State == ItemState.Done && File.Exists(i.File)).ToList();
-        if (ready.Count == 0)
+        var files = items.Where(i => i.State == ItemState.Done && File.Exists(i.File)).Select(i => i.File!).ToList();
+        if (files.Count == 0)
         {
-            if (asked) _status.Text = "There are no finished MP3s to open in Picard yet.";
+            _status.Text = "There are no finished songs to open in Picard yet.";
             return;
         }
-        var picard = asked ? LocatePicard() : PicardLauncher.Find(_settings.PicardPath);
-        if (picard is null)
-        {
-            if (!asked) _status.Text += "  Picard was not found, so the MP3s were not opened in it.";
-            return;
-        }
-        // Marked before the wait, so a second batch finishing meanwhile does not send them again.
-        foreach (var item in ready) item.SentToPicard = true;
+        _picard.Enabled = false;
         try
         {
-            await PicardLauncher.OpenAsync(picard, [.. ready.Select(i => i.File!)], _settings.PicardScan);
-            if (!IsDisposed) _status.Text = $"Opened {ready.Count} MP3{(ready.Count == 1 ? "" : "s")} in Picard.";
+            var installed = PicardWindow.FindInstalled();
+            if (installed is null) await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
+            _status.Text = "Opening Picard. This can take a few seconds…";
+            await PicardWindow.OpenAsync(installed ?? _tools.Picard, installed is null ? _tools.PicardSettings : null, files, _closing.Token);
+            // The button stays off until the window is there, as a second click would start a second Picard.
+            await Task.Delay(TimeSpan.FromSeconds(8), _closing.Token);
+            UpdateSummary();
         }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
-        {
-            foreach (var item in ready) item.SentToPicard = false;
-            ShowProblem("Picard could not be opened.", e);
-        }
-    }
-
-    private string? LocatePicard()
-    {
-        if (PicardLauncher.Find(_settings.PicardPath) is { } found) return found;
-
-        var download = new TaskDialogButton("Get Picard (free)");
-        var locate = new TaskDialogButton("Find it on this PC…");
-        var page = new TaskDialogPage
-        {
-            Caption = "MusicBrainz Picard",
-            Heading = "Picard isn't installed",
-            Text = "MusicBrainz Picard identifies songs and fills in the artist, album and cover art. Install it, then try again.",
-            Buttons = { download, locate, TaskDialogButton.Cancel },
-        };
-        var choice = TaskDialog.ShowDialog(this, page);
-        if (choice == download) OpenWithShell(Picard.DownloadPage);
-        if (choice != locate) return null;
-
-        using var dialog = new OpenFileDialog { Title = "Find picard.exe", Filter = "Programs (*.exe)|*.exe" };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return null;
-        _settings.PicardPath = dialog.FileName;
-        SaveOptions();
-        return dialog.FileName;
+        catch (OperationCanceledException) { }
+        catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception) { ShowProblem("Picard could not be opened.", e); }
+        finally { if (!IsDisposed) _picard.Enabled = true; }
     }
 
     // ---- Folders, dialogs and closing ----
 
     private void ChooseFolder()
     {
-        using var dialog = new FolderBrowserDialog { InitialDirectory = _settings.OutputFolder, UseDescriptionForTitle = true, Description = "Save MP3s to" };
+        using var dialog = new FolderBrowserDialog { InitialDirectory = _settings.OutputFolder, UseDescriptionForTitle = true, Description = "Save songs to" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         _settings.OutputFolder = dialog.SelectedPath;
         _folder.Text = dialog.SelectedPath;
@@ -501,7 +658,7 @@ internal sealed class MainForm : Form
     private void OpenWithShell(string target)
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose(); }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { ShowProblem("That could not be opened.", e); }
+        catch (Exception e) when (e is Win32Exception or IOException) { ShowProblem("That could not be opened.", e); }
     }
 
     private void ShowProblem(string message, Exception e)
@@ -521,7 +678,7 @@ internal sealed class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (e.CloseReason == CloseReason.UserClosing && Items().Any(i => !i.Finished)
-            && MessageBox.Show(this, "Downloads are still running. Stop them and close?", Text,
+            && MessageBox.Show(this, "Some songs aren't finished yet. Stop and close?", Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             e.Cancel = true;
         else

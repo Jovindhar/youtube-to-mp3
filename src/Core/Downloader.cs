@@ -16,9 +16,6 @@ public sealed record PlaylistEntry(string Id, string Title);
 /// <summary>Runs yt-dlp to list playlists and turn one video into one MP3.</summary>
 public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, string workFolder)
 {
-    private const string TagNoise =
-        @"(?i)\s*[(\[][^)\]]*\b(?:official|lyrics?|visuali[sz]er|audio|music video|hd|hq|4k)\b[^)\]]*[)\]]";
-
     public async Task<IReadOnlyList<PlaylistEntry>> ListPlaylistAsync(string url, CancellationToken ct)
     {
         var entries = new List<PlaylistEntry>();
@@ -44,8 +41,10 @@ public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, s
                 "--no-playlist", "--format", "bestaudio/best",
                 "--extract-audio", "--audio-format", "mp3", "--audio-quality", $"{bitrate}K",
                 "--embed-metadata", "--no-embed-chapters",
-                "--parse-metadata", "title:(?P<meta_artist>.+?) - (?P<meta_title>.+)",
-                "--replace-in-metadata", "meta_title", TagNoise, "",
+                "--replace-in-metadata", "title", SongNames.Noise, "",
+                "--replace-in-metadata", "uploader", "(?: - Topic|VEVO)$", "",
+                "--parse-metadata", "title:(?P<meta_artist>.+?) [-–—] (?P<meta_title>.+)",
+                "--replace-in-metadata", "meta_title", SongNames.Featuring, "",
                 "--windows-filenames", "--output", "%(title).120B.%(ext)s", "--paths", work,
                 "--no-simulate", "--progress", "--newline",
                 "--print", "before_dl:TITLE|%(title)s",
@@ -64,38 +63,11 @@ public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, s
 
             var mp3 = Directory.EnumerateFiles(work, "*.mp3").FirstOrDefault()
                       ?? throw new DownloadException("No MP3 was produced", "yt-dlp finished without creating an MP3 file.");
-            return MoveToFreeName(mp3, outputFolder);
+            return SongFiles.MoveToFreeName(mp3, outputFolder, Path.GetFileNameWithoutExtension(mp3));
         }
         finally
         {
-            await DeleteFolderAsync(work);
-        }
-    }
-
-    public static string MoveToFreeName(string file, string folder)
-    {
-        Directory.CreateDirectory(folder);
-        var name = Path.GetFileNameWithoutExtension(file);
-        for (var n = 1; ; n++)
-        {
-            var target = Path.Combine(folder, n == 1 ? $"{name}.mp3" : $"{name} ({n}).mp3");
-            if (File.Exists(target)) continue;
-            try
-            {
-                File.Move(file, target);
-                return target;
-            }
-            catch (IOException) when (File.Exists(target)) { } // another download took this name first
-        }
-    }
-
-    private static async Task DeleteFolderAsync(string folder)
-    {
-        for (var attempt = 0; attempt < 5; attempt++)
-        {
-            try { Directory.Delete(folder, true); return; }
-            catch (DirectoryNotFoundException) { return; }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { await Task.Delay(300); }
+            await SongFiles.DeleteFolderAsync(work);
         }
     }
 
@@ -116,11 +88,7 @@ public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, s
         foreach (var arg in args) start.ArgumentList.Add(arg);
 
         using var process = Process.Start(start) ?? throw new IOException("The downloader could not be started.");
-        await using var kill = ct.Register(() =>
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
-        });
+        await using var stop = process.StopOn(ct);
 
         var errors = new StringBuilder();
         var readErrors = Task.Run(async () =>
