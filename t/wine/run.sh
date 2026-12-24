@@ -16,7 +16,8 @@ for n in 1 2; do curl -fsSL --retry 5 --retry-all-errors -o /tmp/g$n.mp3 "https:
 $WINE wineboot -i > /tmp/boot.log 2>&1; wait
 say "ready; icuuc.dll in Wine: $(ls "$WINEPREFIX/drive_c/windows/system32" | grep -ic '^icuuc.dll')"
 c="$WINEPREFIX/drive_c"; user=$(ls "$c/users" | grep -v Public | head -1); local="$c/users/$user/AppData/Local/YouTubeToMP3"; out="$c/users/$user/Music/YouTube to MP3"
-mkdir -p "$c/app" "$c/in/a" "$c/in/b" "$out"; cp /tmp/app/YouTubeToMP3.exe "$c/app/"
+mkdir -p "$c/app" "$c/in/a" "$c/in/b" "$out"; cp /tmp/app/YouTubeToMP3.exe "$c/app/"; cp "$here/dump.exe" "$c/"
+windows() { $WINE 'C:\dump.exe' 'C:\dump.txt' > /dev/null 2>&1; tr -d '\r' < "$c/dump.txt" | grep -v "WindowsForms"; }
 cat > /tmp/strip.py <<'P'
 import sys, mutagen
 for p in sys.argv[1:]:
@@ -30,7 +31,7 @@ before=$(sums)
 $WINE start 'C:\app\YouTubeToMP3.exe' 'C:\in' "$($WINE winepath -w "$out" 2>/dev/null)" > /tmp/app.log 2>&1
 done_() { find "$out" -name "*.mp3" | grep -cE "Ghosts I|Coldplay - Yellow|Toto - Africa|/Adele - Someone"; }
 sleep 25; ps ax | grep -q "[Y]ouTubeToMP3.exe" || { say "the app is not running"; cat /tmp/app.log; shot failed; exit 1; }
-for i in $(seq 1 ${MINUTES:-5}0); do sleep 6; n=$(done_); p=$(ps ax | grep -c "[P]icard-3.0.6"); [ $((i % 5)) = 1 ] && say "$n of 5 named; Picard processes: $p; $(ls "$local/tools/picard" 2>/dev/null | tr '\n' ' ')"; [ $i = 6 ] && shot busy; [ "$n" -ge 5 ] && [ "$p" = 0 ] && break; done
+for i in $(seq 1 ${MINUTES:-7}0); do sleep 6; n=$(done_); p=$(ps ax | grep -c "[P]icard-3.0.6"); [ $((i % 5)) = 1 ] && say "$n of 5 named; Picard processes: $p; $(ls "$local/tools/picard" 2>/dev/null | tr '\n' ' ')"; windows | grep -A60 Unhandled && { shot error; break; }; [ "$n" -ge 5 ] && [ "$p" = 0 ] && break; done
 sleep 5; shot finished; say "$(done_) of 5 named"
 cat > /tmp/tags.py <<'P'
 import sys, os, mutagen

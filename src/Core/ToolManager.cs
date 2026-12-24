@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace YouTubeToMp3.Core;
 
@@ -82,7 +83,11 @@ public sealed class ToolManager(string folder, HttpClient http)
                 var temp = await _download.GetAsync(PicardUrl, PicardHash, "Picard (first time only)", status, ct);
                 File.Move(temp, Picard, true);
             }
-            if (!SystemRunsPicard) AddIcu(Path.Combine(target, Icu));
+            if (!SystemRunsPicard)
+            {
+                AddIcu(Path.Combine(target, Icu));
+                LeaveOutProcessorQuery();
+            }
         }
         finally { _gettingPicard.Release(); }
     }
@@ -93,6 +98,16 @@ public sealed class ToolManager(string folder, HttpClient http)
         using var standIn = typeof(ToolManager).Assembly.GetManifestResourceStream(Icu)!;
         using var file = File.Create(target);
         standIn.CopyTo(file);
+    }
+
+    /// <summary>
+    /// Picard asks Windows for the type of processor. On some Macs Wine answers with an empty list, and Picard
+    /// stops with "KeyError: 'Architecture'". When Wine leaves out the part that answers, Picard finds out by itself.
+    /// </summary>
+    private static void LeaveOutProcessorQuery()
+    {
+        if (OperatingSystem.IsWindows())
+            Registry.SetValue($@"HKEY_CURRENT_USER\Software\Wine\AppDefaults\{PicardName}\DllOverrides", "wbemprox", "");
     }
 
     // An update that fails must not stop someone whose installed copy still works.

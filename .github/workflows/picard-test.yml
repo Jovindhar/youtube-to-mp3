@@ -12,12 +12,16 @@ jobs:
         include:
           - { engine: WS12WineSikarugir10.0_8, os: macos-15-intel }
           - { engine: WS12WineCX24.0.7_7, os: macos-15-intel }
-          - { engine: stable, os: macos-15-intel }
           - { engine: WS12WineCX24.0.7_7, os: macos-15 }
+          - { engine: WS12WineSikarugir10.0_8, os: macos-15 }
+          - { engine: stable, os: macos-15 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
       - name: Get Wine
         run: |
           mkdir -p /tmp/w /tmp/e
@@ -28,4 +32,4 @@ jobs:
           echo "WINE=$w" | tee -a "$GITHUB_ENV"; echo "LIBS=$s/lib" >> "$GITHUB_ENV"
       - run: |
           export DYLD_FALLBACK_LIBRARY_PATH="$LIBS:/usr/lib"
-          bash t/wine/diag.sh
+          bash t/wine/run.sh
