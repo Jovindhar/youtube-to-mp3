@@ -26,13 +26,23 @@ internal static class PicardWindow
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    public static async Task OpenAsync(string picard, IReadOnlyList<string> files, CancellationToken ct)
+    /// <param name="settings">Where the app's own Picard keeps its settings. Null for one that was installed.</param>
+    public static async Task OpenAsync(string picard, string? settings, IReadOnlyList<string> files, CancellationToken ct)
     {
+        // Windows only lets a program come to the front with permission from the one in use.
+        AllowSetForegroundWindow(AnyProcess);
+
         var understandsCommands = UnderstandsCommands(picard);
         if (understandsCommands && await SendToOpenWindowAsync(files, ct)) return;
 
         var (arguments, count) = Picard.FirstLaunch(files, understandsCommands);
         var start = new ProcessStartInfo(picard) { UseShellExecute = false };
+        if (settings is not null)
+        {
+            if (!File.Exists(settings)) await File.WriteAllTextAsync(settings, Picard.NoIntroduction, ct);
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(settings);
+        }
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using (Process.Start(start)) { }
 
@@ -84,6 +94,12 @@ internal static class PicardWindow
         }
         catch (ArgumentException) { return false; }
     }
+
+    private const uint AnyProcess = uint.MaxValue;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

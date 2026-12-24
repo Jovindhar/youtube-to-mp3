@@ -14,22 +14,15 @@ public sealed record FixResult(FixOutcome Outcome, string File, bool HasArt = fa
 /// Names songs, fills in their tags and adds album art by running MusicBrainz Picard out of sight.
 /// Picard works on copies, because its changes cannot be undone and a run may be cancelled half-way.
 /// </summary>
-public sealed class SongFixer(string picard, string workFolder)
+public sealed class SongFixer(string picard, string workFolder, MusicBrainzSearch search)
 {
-    // Songs are first recognised by their sound. Those that aren't are looked up by title and artist,
-    // which is only trusted when both match closely. A popular song is on dozens of compilations, so
-    // the release types steer Picard to the original album, whose cover people expect to see.
-    private const string PicardSettings = """
-        [persist]
-        setup_wizard_completed=true
-        tutorial_disabled=true
-
-        [setting]
-        show_new_user_dialog=false
+    // The release types and countries steer Picard to the original album in its usual edition, because
+    // a popular song is also on dozens of compilations.
+    private const string PicardSettings = Picard.NoIntroduction + """
         browser_integration=false
-        match_min_similarity=0.85
         preferred_release_types=Album, Single, EP
         discouraged_release_types=Compilation, DJ-mix, Mixtape/Street, Live, Remix
+        preferred_release_countries=XW, US, GB, XE
         """;
 
     /// <summary>
@@ -54,16 +47,30 @@ public sealed class SongFixer(string picard, string workFolder)
 
             var log = copies.Count > 0 ? await RunPicardAsync(copies.Values, work, ct) : "";
 
+            // Picard recognises songs by their sound. A music video often sounds different from the album
+            // version, so whatever is left is looked up by name, and Picard then fills in the rest.
+            var identified = new List<string>();
             foreach (var (i, copy) in copies)
+            {
+                if (SongTags.Read(copy) is not { ByPicard: false } tags) continue;
+                try
+                {
+                    if (await FindByNameAsync(tags, songs[i].File, ct) is { } match && SongTags.Identify(copy, match)) identified.Add(copy);
+                }
+                catch (HttpRequestException) { results[i] = Unreachable(songs[i].File); }
+            }
+            if (identified.Count > 0) await RunPicardAsync(identified, work, ct);
+
+            foreach (var (i, copy) in copies.Where(c => results[c.Key] is null))
             {
                 var file = songs[i].File;
                 try
                 {
                     var tags = SongTags.Read(copy);
-                    if (tags is { InMusicBrainz: true, Title: not "" })
+                    if (tags is { ByPicard: true, Title: not "" })
                         results[i] = new FixResult(FixOutcome.Fixed, Place(copy, songs[i], outputFolder, tags), tags.HasArt);
                     else if (log.Contains($"Lookup network error for '{copy}'"))
-                        results[i] = new FixResult(FixOutcome.Failed, file, Error: "MusicBrainz could not be reached.");
+                        results[i] = Unreachable(file);
                     else
                         results[i] = new FixResult(FixOutcome.NotRecognised, file);
                 }
@@ -78,6 +85,18 @@ public sealed class SongFixer(string picard, string workFolder)
         {
             await SongFiles.DeleteFolderAsync(work);
         }
+    }
+
+    private static FixResult Unreachable(string file) => new(FixOutcome.Failed, file, Error: "MusicBrainz could not be reached.");
+
+    private async Task<MusicBrainzMatch?> FindByNameAsync(SongTags tags, string file, CancellationToken ct)
+    {
+        List<(string Artist, string Title)> names = [(tags.Artist, tags.Title)];
+        // Existing music often has no tags, or "Title - Artist" as its name.
+        if (SongNames.FromFileName(Path.GetFileNameWithoutExtension(file)) is var (first, second)) names.AddRange([(first, second), (second, first)]);
+        foreach (var (artist, title) in names.Distinct())
+            if (await search.FindAsync(artist, title, tags.Length, ct) is { } match) return match;
+        return null;
     }
 
     private static async Task<string> CopyAsync(string file, string folder, CancellationToken ct)
@@ -139,21 +158,9 @@ public sealed class SongFixer(string picard, string workFolder)
         return File.Exists(log) ? await File.ReadAllTextAsync(log, ct) : "";
     }
 
-    private static List<string> Arguments(IEnumerable<string> songs, string settings, string log)
-    {
-        List<string> args = ["-c", settings, "--stand-alone-instance", "--no-player", "--no-restore", "--no-plugins", "--no-crash-dialog"];
-
-        void Load(IEnumerable<string> files, params string[] then)
-        {
-            var list = files.ToList();
-            if (list.Count > 0) args.AddRange(["-e", "LOAD", .. list, "-e", "SCAN", .. then]);
-        }
-
-        // Without a title and artist there is nothing reliable to look up, so those only go by sound.
-        var described = songs.ToLookup(song => SongTags.Read(song) is { Artist: not "", Title: not "" });
-        Load(described[true], "-e", "LOOKUP", "UNCLUSTERED");
-        Load(described[false]);
-        args.AddRange(["-e", "SAVE_MODIFIED", "-e", "WRITE_LOGS", log, "-e", "QUIT", "FORCE"]);
-        return args;
-    }
+    private static List<string> Arguments(IEnumerable<string> songs, string settings, string log) =>
+    [
+        "-c", settings, "--stand-alone-instance", "--no-player", "--no-restore", "--no-plugins", "--no-crash-dialog",
+        "-e", "LOAD", .. songs, "-e", "SCAN", "-e", "SAVE_MODIFIED", "-e", "WRITE_LOGS", log, "-e", "QUIT", "FORCE",
+    ];
 }

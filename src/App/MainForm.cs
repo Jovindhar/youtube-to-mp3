@@ -48,13 +48,13 @@ internal sealed class MainForm : Form
     public MainForm(string[] music)
     {
         _settings = _files.LoadSettings();
-        _history = new Dictionary<string, string>(_files.LoadHistory(), StringComparer.OrdinalIgnoreCase);
+        _history = _files.LoadHistory();
         _files.ClearWork();
         var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("YouTubeToMP3/1.0");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("SongNamer/1.0");
         _tools = new ToolManager(_files.Tools, http);
         _downloader = new Downloader(_tools.YtDlp, _tools.Deno, _tools.FfmpegFolder, _files.Work);
-        _fixer = new SongFixer(_tools.Picard, _files.Work);
+        _fixer = new SongFixer(_tools.Picard, _files.Work, MusicBrainzSearch.Online());
 
         Text = "YouTube to MP3";
         Font = new Font("Segoe UI", 9f);
@@ -191,6 +191,8 @@ internal sealed class MainForm : Form
             if (item.ErrorDetail is { } error) MessageBox.Show(this, error, item.Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             else if (item.File is { } file) OpenWithShell(file);
         };
+        new ToolTip().SetToolTip(_addMusic, "Fixed copies are saved to the folder above, and your originals stay as they are.\n" +
+            "Songs that are already in that folder are fixed there, and the old versions go to the Recycle Bin.");
         _list.ClientSizeChanged += (_, _) => FitColumns();
         Shown += (_, _) => FitColumns();
 
@@ -296,7 +298,7 @@ internal sealed class MainForm : Form
 
     private bool AddItem(SongItem item)
     {
-        if (Items().Any(i => string.Equals(i.Id, item.Id, StringComparison.OrdinalIgnoreCase))) return false;
+        if (Items().Any(i => i.Id == item.Id)) return false;
         _list.Items.Add(item);
         return true;
     }
@@ -607,14 +609,10 @@ internal sealed class MainForm : Form
         _picard.Enabled = false;
         try
         {
-            var picard = PicardWindow.FindInstalled();
-            if (picard is null)
-            {
-                await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
-                picard = _tools.Picard;
-            }
+            var installed = PicardWindow.FindInstalled();
+            if (installed is null) await _tools.EnsurePicardAsync(new Progress<string>(text => _status.Text = text), _closing.Token);
             _status.Text = "Opening Picard. This can take a few seconds…";
-            await PicardWindow.OpenAsync(picard, files, _closing.Token);
+            await PicardWindow.OpenAsync(installed ?? _tools.Picard, installed is null ? _tools.PicardSettings : null, files, _closing.Token);
         }
         catch (OperationCanceledException) { }
         catch (Exception e) when (IsSetupProblem(e) || e is Win32Exception) { ShowProblem("Picard could not be opened.", e); }

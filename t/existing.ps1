@@ -8,7 +8,11 @@ $plain = @('-map', '0:a', '-map_metadata', '-1')
 & $ff -loglevel error -y -i "$d\g2.mp3" @plain -b:a 128k "$in\b\unknown.m4a"
 & $ff -loglevel error -y -i "$d\g3.mp3" @plain -c:a libopus -b:a 128k "$in\b\deep\webm rip.opus"
 & $ff -loglevel error -y -i "$d\g4.mp3" @plain -b:a 192k "$in\b\$('a very long name ' * 11).mp3"
-& $ff -loglevel error -y -i "$d\vibe.ogg" @plain -b:a 192k "$out\Kevin MacLeod - Vibe Ace (Official Video).mp3"
+New-Item -ItemType Directory -Force "$out\old", "$in\c" | Out-Null
+Unknown "$in\c\Ed Sheeran - Shape of You (Official Video).mp3" 234
+Unknown "$in\c\track07.mp3" 295 @('-metadata', 'artist=Toto', '-metadata', 'title=Africa')
+Unknown "$out\Coldplay - Yellow (Official Video).mp3" 269
+Unknown "$out\old\01 - Adele - Someone Like You.mp3" 285
 Copy-Item "$PSScriptRoot\tone.mp3" "$in\just a tone.mp3"
 [IO.File]::WriteAllBytes("$in\broken.mp3", [byte[]](1..3000 | ForEach-Object { $_ % 251 }))
 Set-Content "$in\notes.txt" 'not music'
@@ -25,11 +29,12 @@ Say "recycle bin: $(@((New-Object -ComObject Shell.Application).Namespace(10).It
 Say "left in work folder: $(@(Get-ChildItem "$env:LOCALAPPDATA\YouTubeToMP3\work" -Recurse -ea 0).Count); in temp: $(@(Get-ChildItem $env:TEMP -Filter '_MEI*').Count)"
 # Picard's own window: first with one song, then with all of them while it is open
 $rows = Rows; $select = [Windows.Automation.SelectionItemPattern]::Pattern
-$rows[0].GetCurrentPattern($select).Select(); Click 'Open in Picard'
+$rows[0].GetCurrentPattern($select).Select(); MouseClick 'Open in Picard'
 for ($i = 0; $i -lt 60 -and -not (Get-Process | Where-Object MainWindowTitle -match 'Picard'); $i++) { Start-Sleep 1 }
-Start-Sleep 8; State 'picard opened'
-$rows[0].GetCurrentPattern($select).RemoveFromSelection(); Click 'Open in Picard'
-Start-Sleep 12; State 'sent the rest'; Say "status: $(Status)"
-1..4 | ForEach-Object { [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 1 }
-Shot 'picard'
-SendPipe @("WRITE_LOGS $d\log.txt"); Start-Sleep 3; Say "picard log: $(Test-Path "$d\log.txt")"
+Start-Sleep 6; State 'picard opened'; Say "in front: $(Front)"; Shot 'picard1'
+Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::AppActivate('YouTube to MP3'); Start-Sleep 1
+$rows[0].GetCurrentPattern($select).RemoveFromSelection(); MouseClick 'Open in Picard'
+Start-Sleep 12; State 'sent the rest'; Say "status: $(Status); in front: $(Front)"; Shot 'picard2'
+SendPipe @("WRITE_LOGS $d\log.txt"); Start-Sleep 3
+Say "songs sent to picard: $(@(Select-String -Path "$d\log.txt" -Pattern 'command: LOAD ').Count)"
+Say "settings: $((Get-Content "$env:LOCALAPPDATA\YouTubeToMP3\tools\picard\settings.ini") -join ' ' | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) })"

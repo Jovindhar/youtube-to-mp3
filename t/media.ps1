@@ -3,12 +3,14 @@ $d = 'C:\pt'; New-Item -ItemType Directory -Force $d | Out-Null
 $jobs = @(
   Start-ThreadJob { curl.exe -sSL -o C:\pt\ff.zip https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip; Expand-Archive C:\pt\ff.zip C:\pt\ff }
   Start-ThreadJob { python -m pip install -q mutagen }
-  Start-ThreadJob { curl.exe -sSL -o C:\pt\vibe.ogg "https://raw.githubusercontent.com/librosa/data/main/audio/Kevin_MacLeod_-_Vibe_Ace.ogg" }
-  1..4 | ForEach-Object { $n = $_; Start-ThreadJob { curl.exe -sSL -o "C:\pt\g$using:n.mp3" "https://archive.org/download/nineinchnails_ghosts_I_IV/0$($using:n)_Ghosts_I_64kb.mp3" } }
+  Start-ThreadJob { curl.exe -fsSL --retry 5 --retry-all-errors -o C:\pt\vibe.ogg "https://raw.githubusercontent.com/librosa/data/main/audio/Kevin_MacLeod_-_Vibe_Ace.ogg" }
+  1..4 | ForEach-Object { $n = $_; Start-ThreadJob { curl.exe -fsSL --retry 5 --retry-all-errors -o "C:\pt\g$using:n.mp3" "https://archive.org/download/nineinchnails_ghosts_I_IV/0$($using:n)_Ghosts_I_64kb.mp3" } }
 )
 $jobs | Wait-Job | Receive-Job
 $ff = (Get-ChildItem -Recurse "$d\ff" -Filter ffmpeg.exe)[0].FullName
 Get-ChildItem $d -File | ForEach-Object { Say "$($_.Name) $($_.Length)" }
+# A sound nobody knows, for songs that can only be found by name
+function Unknown($file, $seconds, [string[]]$tags = @()) { & $ff -loglevel error -y -f lavfi -i "aevalsrc=0.2*sin($(300 + $seconds)*2*PI*t)*sin($seconds*t)+0.1*random(0):s=22050:d=$seconds" -ac 1 -b:a 32k @tags $file }
 $env:PYTHONUTF8 = 1
 @'
 import sys, os, mutagen

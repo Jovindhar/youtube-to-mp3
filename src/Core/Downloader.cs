@@ -16,10 +16,6 @@ public sealed record PlaylistEntry(string Id, string Title);
 /// <summary>Runs yt-dlp to list playlists and turn one video into one MP3.</summary>
 public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, string workFolder)
 {
-    // "(Official Video)" and the like. Something must come before it, so a title is never emptied.
-    private const string TitleNoise =
-        @"(?i)(?<=\S)\s*[(\[][^)\]]*\b(?:official|lyrics?|visuali[sz]er|audio|music video|hd|hq|4k)\b[^)\]]*[)\]]";
-
     public async Task<IReadOnlyList<PlaylistEntry>> ListPlaylistAsync(string url, CancellationToken ct)
     {
         var entries = new List<PlaylistEntry>();
@@ -45,10 +41,10 @@ public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, s
                 "--no-playlist", "--format", "bestaudio/best",
                 "--extract-audio", "--audio-format", "mp3", "--audio-quality", $"{bitrate}K",
                 "--embed-metadata", "--no-embed-chapters",
-                "--replace-in-metadata", "title", TitleNoise, "",
+                "--replace-in-metadata", "title", SongNames.Noise, "",
                 "--replace-in-metadata", "uploader", "(?: - Topic|VEVO)$", "",
-                "--parse-metadata", "title:(?P<meta_artist>.+?) - (?P<meta_title>.+)",
-                "--replace-in-metadata", "meta_title", @"(?i)(?<=\S)\s+[(\[]?(?:ft|feat|featuring)\b.*$", "",
+                "--parse-metadata", "title:(?P<meta_artist>.+?) [-–—] (?P<meta_title>.+)",
+                "--replace-in-metadata", "meta_title", SongNames.Featuring, "",
                 "--windows-filenames", "--output", "%(title).120B.%(ext)s", "--paths", work,
                 "--no-simulate", "--progress", "--newline",
                 "--print", "before_dl:TITLE|%(title)s",

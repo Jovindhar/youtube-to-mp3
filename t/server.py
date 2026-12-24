@@ -1,5 +1,5 @@
 import http.server, json
-T = {'ghostsone01': 'Nine Inch Nails - 1 Ghosts I (Official Audio)', 'ghoststwo02': 'some random upload title [HD]', 'vibeace0001': 'Kevin MacLeod - Vibe Ace (Official Video) ft. Nobody', 'tonetone001': 'Somebody - Unknown: "Tone"? (Lyrics)'}
+T = {'ghostsone01': 'Nine Inch Nails - 1 Ghosts I (Official Audio)', 'ghoststwo02': 'some random upload title [HD]', 'vibeace0001': 'Kevin MacLeod - Vibe Ace (Official Video) ft. Nobody', 'sheeran0001': 'Ed Sheeran – Shape of You (Official Music Video)', 'tonetone001': 'Somebody - Unknown: "Tone"? (Lyrics)'}
 B = 'http://127.0.0.1:8123/'; D = r'C:\pt\srv' + '\\'
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(s, *a): pass

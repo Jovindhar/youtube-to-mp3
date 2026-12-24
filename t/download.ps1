@@ -9,13 +9,14 @@ New-Item -ItemType Directory "$d\srv" | Out-Null
 $media = @{ ghostsone01 = 'g1.mp3'; ghoststwo02 = 'g2.mp3'; vibeace0001 = 'vibe.ogg' }
 foreach ($k in $media.Keys) { & $ff -loglevel error -y -i "$d\$($media[$k])" -map 0:a -map_metadata -1 -b:a 128k "$d\srv\$k.m4a" }
 & $ff -loglevel error -y -i "$PSScriptRoot\tone.mp3" -map 0:a -map_metadata -1 "$d\srv\tonetone001.m4a"
+Unknown "$d\srv\sheeran0001.m4a" 264
 & $ff -loglevel error -y -f lavfi -i testsrc=d=1:s=640x360 -frames:v 1 "$d\srv\t.jpg"
 $server = Start-Process python "`"$PSScriptRoot\server.py`"" -PassThru -WindowStyle Hidden
 $null = Launch "$d\app\YouTubeToMP3.exe" @()
 Start-Sleep 5
 $box = (AppWindow).FindFirst($all, [Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty, [Windows.Automation.ControlType]::Document))
 if (-not $box) { $box = (AppWindow).FindAll($all, [Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty, [Windows.Automation.ControlType]::Edit))[0] }
-$links = ('ghostsone01', 'ghoststwo02', 'vibeace0001', 'tonetone001', 'missing0001' | ForEach-Object { "https://youtu.be/$_" }) -join ' '
+$links = ('ghostsone01', 'ghoststwo02', 'vibeace0001', 'tonetone001', 'sheeran0001', 'missing0001' | ForEach-Object { "https://youtu.be/$_" }) -join ' '
 $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($links)
 Click 'Download MP3s'; Start-Sleep 2; WaitDone 300; Show 'finished'; Shot 'downloaded'
 $out = Join-Path ([Environment]::GetFolderPath('MyMusic')) 'YouTube to MP3'

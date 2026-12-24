@@ -1,7 +1,4 @@
 using System.IO.Compression;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
 namespace YouTubeToMp3.Core;
@@ -25,8 +22,9 @@ public sealed class ToolManager(string folder, HttpClient http)
     private const string PicardUrl = "https://github.com/metabrainz/picard/releases/download/release-3.0.6/" + PicardName;
     private const string PicardHash = "832f9990c97217571821ae5136c73b6aee77f0f8f44a1d4007d4d5ab34f6ecf7";
 
-    private const int MaxAttempts = 5;
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
+    private readonly ResumableDownload _download = new(http, folder);
+    private readonly SemaphoreSlim _gettingPicard = new(1);
+
     private static readonly TimeSpan YtDlpCheckEvery = TimeSpan.FromHours(20);
     private static readonly TimeSpan DenoMaxAge = TimeSpan.FromDays(60);
 
@@ -34,6 +32,7 @@ public sealed class ToolManager(string folder, HttpClient http)
     public string Deno => Path.Combine(folder, "deno.exe");
     public string FfmpegFolder => Path.Combine(folder, "ffmpeg");
     public string Picard => Path.Combine(folder, "picard", PicardName);
+    public string PicardSettings => Path.Combine(folder, "picard", "settings.ini");
     private string CheckedStamp => Path.Combine(folder, "yt-dlp.sha256");
 
     private bool HasFfmpeg => File.Exists(Path.Combine(FfmpegFolder, "ffmpeg.exe"))
@@ -58,10 +57,16 @@ public sealed class ToolManager(string folder, HttpClient http)
 
     public async Task EnsurePicardAsync(IProgress<string> status, CancellationToken ct)
     {
-        if (File.Exists(Picard)) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(Picard)!);
-        var temp = await DownloadAsync(PicardUrl, PicardHash, "Picard (first time only)", status, ct);
-        File.Move(temp, Picard, true);
+        // Fixing songs and opening Picard's window can both ask for it at the same time.
+        await _gettingPicard.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(Picard)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(Picard)!);
+            var temp = await _download.GetAsync(PicardUrl, PicardHash, "Picard (first time only)", status, ct);
+            File.Move(temp, Picard, true);
+        }
+        finally { _gettingPicard.Release(); }
     }
 
     // An update that fails must not stop someone whose installed copy still works.
@@ -80,7 +85,7 @@ public sealed class ToolManager(string folder, HttpClient http)
         var expected = FindHash(await GetTextAsync(YtDlpBase + "SHA2-256SUMS", ct), YtDlpZip);
         if (!File.Exists(YtDlp) || !File.Exists(CheckedStamp) || await File.ReadAllTextAsync(CheckedStamp, ct) != expected)
         {
-            var zip = await DownloadAsync(YtDlpBase + YtDlpZip, expected, "downloader", status, ct);
+            var zip = await _download.GetAsync(YtDlpBase + YtDlpZip, expected, "downloader", status, ct);
             status.Report("Unpacking downloader…");
             await Task.Run(() => ReplaceFolder(Path.GetDirectoryName(YtDlp)!, zip,
                 (archive, staging) => archive.ExtractToDirectory(staging)), ct);
@@ -104,7 +109,7 @@ public sealed class ToolManager(string folder, HttpClient http)
     private async Task InstallFfmpegAsync(IProgress<string> status, CancellationToken ct)
     {
         var expected = FindHash(await GetTextAsync(FfmpegBase + "checksums.sha256", ct), FfmpegZip);
-        var zip = await DownloadAsync(FfmpegBase + FfmpegZip, expected, "MP3 converter", status, ct);
+        var zip = await _download.GetAsync(FfmpegBase + FfmpegZip, expected, "MP3 converter", status, ct);
         status.Report("Unpacking MP3 converter…");
         await Task.Run(() => ReplaceFolder(FfmpegFolder, zip, (archive, staging) =>
         {
@@ -117,7 +122,7 @@ public sealed class ToolManager(string folder, HttpClient http)
     private async Task InstallDenoAsync(IProgress<string> status, CancellationToken ct)
     {
         var expected = FindHash(await GetTextAsync(DenoUrl + ".sha256sum", ct), null);
-        var zip = await DownloadAsync(DenoUrl, expected, "YouTube helper", status, ct);
+        var zip = await _download.GetAsync(DenoUrl, expected, "YouTube helper", status, ct);
         status.Report("Unpacking YouTube helper…");
         await Task.Run(() =>
         {
@@ -147,85 +152,5 @@ public sealed class ToolManager(string folder, HttpClient http)
     {
         try { return await http.GetStringAsync(url, ct); }
         catch (OperationCanceledException e) when (!ct.IsCancellationRequested) { throw new IOException("The connection timed out.", e); }
-    }
-
-    /// <summary>
-    /// Downloads a file, continuing from where it stopped when the connection drops or the app is closed.
-    /// </summary>
-    private async Task<string> DownloadAsync(string url, string expectedHash, string label, IProgress<string> status, CancellationToken ct)
-    {
-        // Named by its hash, so an unfinished download is only ever continued with the same file.
-        var name = Path.GetFileName(new Uri(url).AbsolutePath);
-        var part = Path.Combine(folder, $"{name}-{expectedHash[..12]}.part");
-        foreach (var old in Directory.EnumerateFiles(folder, name + "*.part"))
-            if (old != part) File.Delete(old);
-
-        for (var attempt = 1; ; attempt++)
-        {
-            var before = LengthOf(part);
-            try
-            {
-                await ContinueDownloadAsync(url, part, label, status, ct);
-                break;
-            }
-            catch (Exception e) when (e is HttpRequestException or IOException && attempt < MaxAttempts)
-            {
-                if (LengthOf(part) > before) attempt = 0; // a slow connection that still gets somewhere may go on
-                status.Report($"Connection lost. Trying to continue with {label}…");
-                await Task.Delay(TimeSpan.FromSeconds(3), ct);
-            }
-        }
-
-        if (await HashAsync(part, ct) != expectedHash)
-        {
-            File.Delete(part);
-            throw new InvalidDataException($"The {label} download was damaged. Please try again.");
-        }
-        return part;
-    }
-
-    private async Task ContinueDownloadAsync(string url, string part, string label, IProgress<string> status, CancellationToken ct)
-    {
-        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        try
-        {
-            stall.CancelAfter(StallTimeout);
-            var done = LengthOf(part);
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            if (done > 0) request.Headers.Range = new RangeHeaderValue(done, null);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token);
-            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable) return; // nothing left to get
-            response.EnsureSuccessStatusCode();
-            if (response.StatusCode != HttpStatusCode.PartialContent) done = 0;
-
-            var total = done + (response.Content.Headers.ContentLength ?? 0);
-            await using var source = await response.Content.ReadAsStreamAsync(stall.Token);
-            await using var target = new FileStream(part, done > 0 ? FileMode.Append : FileMode.Create);
-            var buffer = new byte[1 << 17];
-            var lastPercent = -1L;
-            int read;
-            while ((read = await source.ReadAsync(buffer, stall.Token)) > 0)
-            {
-                stall.CancelAfter(StallTimeout);
-                await target.WriteAsync(buffer.AsMemory(0, read), ct);
-                done += read;
-                var percent = total > 0 ? done * 100 / total : 0;
-                if (percent == lastPercent) continue;
-                lastPercent = percent;
-                status.Report($"Getting {label}: {percent}% of {total / 1_000_000} MB");
-            }
-        }
-        catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
-        {
-            throw new IOException("The connection timed out.", e);
-        }
-    }
-
-    private static long LengthOf(string file) => File.Exists(file) ? new FileInfo(file).Length : 0;
-
-    private static async Task<string> HashAsync(string file, CancellationToken ct)
-    {
-        await using var stream = File.OpenRead(file);
-        return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
     }
 }

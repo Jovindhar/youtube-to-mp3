@@ -2,9 +2,20 @@ using System.Text;
 
 namespace YouTubeToMp3.Core;
 
-/// <summary>Builds what is sent to a Picard window to open songs in it.</summary>
+/// <summary>What it takes to start Picard and to send songs to it.</summary>
 public static class Picard
 {
+    /// <summary>Settings that skip the welcome windows Picard shows the first time.</summary>
+    public const string NoIntroduction = """
+        [persist]
+        setup_wizard_completed=true
+        tutorial_disabled=true
+
+        [setting]
+        show_new_user_dialog=false
+
+        """;
+
     // Windows refuses command lines over 32,767 characters, and Picard reads at most 65,536 bytes at a time.
     private const int MaxCommandLength = 30_000;
     private const int MaxMessageBytes = 60_000;
