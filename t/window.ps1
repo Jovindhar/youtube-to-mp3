@@ -7,8 +7,7 @@ $history = @{}
 $data = "$env:LOCALAPPDATA\YouTubeToMP3"; New-Item -ItemType Directory -Force $data | Out-Null
 $history | ConvertTo-Json | Set-Content -Encoding utf8NoBOM "$data\history.json" # so the app shows them as finished at once
 $null = Launch "$d\app\YouTubeToMP3.exe" @($in); Start-Sleep 4; Show 'started'
-$list = (AppWindow).FindFirst($all, [Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty, [Windows.Automation.ControlType]::List))
-if (-not $list) { $list = (AppWindow).FindFirst($all, [Windows.Automation.PropertyCondition]::new($A::ControlTypeProperty, [Windows.Automation.ControlType]::DataGrid)) }
+$list = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent((Rows)[0])
 function ClickAt($x, $y) { $null = [Win.Api]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 200; [Win.Api]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win.Api]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }
 function Selected { @(Rows | Where-Object { $_.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected }).Count }
 function Loaded { Remove-Item "$d\log.txt" -ea 0; SendPipe @("WRITE_LOGS $d\log.txt"); for ($i = 0; $i -lt 60 -and -not (Test-Path "$d\log.txt"); $i++) { Start-Sleep 1 }; Start-Sleep 1; @(Select-String -Path "$d\log.txt" -Pattern 'Executing command: LOAD ').Count }
