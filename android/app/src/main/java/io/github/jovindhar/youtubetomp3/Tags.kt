@@ -5,10 +5,13 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.InputStream
 
-/** Writes ID3 tags of version 2.3, which every player understands. */
+/**
+ * Writes ID3 tags of version 2.4 with all text in UTF-8. Android guesses the encoding of anything else,
+ * even of UTF-16, and then regularly shows a name such as Björk in Chinese characters.
+ */
 object Tags {
     private const val HEADER = 10
-    private const val UTF_16: Byte = 1
+    private const val UTF_8: Byte = 3
     private const val FRONT_COVER = 3
 
     /** Writes a copy of the MP3 with only these tags and this JPEG or PNG picture. */
@@ -16,8 +19,8 @@ object Tags {
         val frames = ByteArrayOutputStream()
         for ((name, text) in listOf(
             "TIT2" to song.title, "TPE1" to song.artist, "TALB" to song.album,
-            "TPE2" to song.albumArtist, "TYER" to song.year, "TRCK" to song.track))
-            if (text != "") frames.frame(name, byteArrayOf(UTF_16) + utf16(text))
+            "TPE2" to song.albumArtist, "TDRC" to song.year, "TRCK" to song.track))
+            if (text != "") frames.frame(name, byteArrayOf(UTF_8) + text.toByteArray())
         if (picture != null) {
             val type = if (isPng(picture)) "image/png" else "image/jpeg"
             frames.frame("APIC", byteArrayOf(0) + type.toByteArray() + byteArrayOf(0, FRONT_COVER.toByte(), 0) + picture)
@@ -26,7 +29,7 @@ object Tags {
         from.inputStream().buffered().use { sound ->
             skipTag(sound)
             to.outputStream().use { out ->
-                out.write("ID3".toByteArray() + byteArrayOf(3, 0, 0) + sevenBitSize(frames.size()))
+                out.write("ID3".toByteArray() + byteArrayOf(4, 0, 0) + sevenBitSize(frames.size()))
                 frames.writeTo(out)
                 sound.copyTo(out)
             }
@@ -35,13 +38,10 @@ object Tags {
 
     private fun ByteArrayOutputStream.frame(name: String, content: ByteArray) = DataOutputStream(this).run {
         writeBytes(name)
-        writeInt(content.size)
+        write(sevenBitSize(content.size))
         writeShort(0)
         write(content)
     }
-
-    // The two bytes in front tell the order of the ones after them.
-    private fun utf16(text: String) = byteArrayOf(-1, -2) + text.toByteArray(Charsets.UTF_16LE)
 
     private fun sevenBitSize(size: Int) = ByteArray(4) { (size shr (21 - 7 * it) and 0x7F).toByte() }
 

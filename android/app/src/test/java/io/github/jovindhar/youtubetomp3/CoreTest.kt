@@ -1,5 +1,6 @@
 package io.github.jovindhar.youtubetomp3
 
+import com.mpatric.mp3agic.ID3v24Tag
 import com.mpatric.mp3agic.Mp3File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -126,13 +127,13 @@ class CoreTest {
         val to = File.createTempFile("tagged", ".mp3")
         val png = byteArrayOf(-119, 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0)
         Tags.write(from, to, Song("Björk", "東京", "Album", "Various", "1999", "7"), png)
-        val tag = Mp3File(to).id3v2Tag
+        val tag = Mp3File(to).id3v2Tag as ID3v24Tag
         assertEquals(listOf("Björk", "東京", "Album", "Various", "1999", "7", "image/png"),
-            listOf(tag.artist, tag.title, tag.album, tag.albumArtist, tag.year, tag.track, tag.albumImageMimeType))
+            listOf(tag.artist, tag.title, tag.album, tag.albumArtist, tag.recordingTime, tag.track, tag.albumImageMimeType))
         assertArrayEquals(png, tag.albumImage)
         assertTrue("the sound is unchanged", to.readBytes().takeLast(from.length().toInt()) == from.readBytes().toList())
         Tags.write(to, from, Song("A", "B"), null)
-        assertEquals("the old tag is gone", 4 * 417 + 10 + 2 * (10 + 1 + 2 + 2), from.length().toInt())
+        assertEquals("the old tag is gone", 4 * 417 + 10 + 2 * (10 + 1 + 1), from.length().toInt())
         assertNull(Mp3File(from).id3v2Tag.albumImage)
         assertNull(Mp3File(from).id3v2Tag.album)
     }
