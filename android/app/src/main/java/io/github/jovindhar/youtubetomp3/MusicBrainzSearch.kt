@@ -108,7 +108,7 @@ class MusicBrainzSearch(
                 album = release.text("title"),
                 albumArtist = creditText(release).ifEmpty { artist },
                 year = release.text("date").take(4),
-                track = release.objects("media").firstOrNull()?.objects("track")?.firstOrNull()?.text("number").orEmpty(),
+                track = release.objects("media").firstOrNull()?.let(::trackNumber).orEmpty(),
                 releaseId = release.text("id"),
                 releaseGroupId = release.optJSONObject("release-group")?.text("id").orEmpty(),
             )
@@ -120,6 +120,10 @@ class MusicBrainzSearch(
         const val TOLERANCE_MS = 10_000L
         val searchSyntax = Regex("""[^\p{L}\p{M}\p{N}'’.]+""")
         val otherVersion = Regex("""\b(?:live|remix|acoustic|instrumental|karaoke|demo|cappella|cover|edit)\b""", RegexOption.IGNORE_CASE)
+
+        // Sides of a record are numbered A1, B1 and so on, which players don't understand.
+        fun trackNumber(medium: JSONObject) = medium.objects("track").firstOrNull()?.text("number")?.takeIf { it.toIntOrNull() != null }
+            ?: if (medium.has("track-offset")) "${medium.getInt("track-offset") + 1}" else ""
 
         fun creditText(of: JSONObject) = of.objects("artist-credit").joinToString("") { it.text("name") + it.text("joinphrase") }
 
