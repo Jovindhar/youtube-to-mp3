@@ -11,7 +11,7 @@ adb install -r app/build/outputs/apk/release/app-x86_64-release.apk
 adb logcat -c
 adb shell "am start -W -n io.github.jovindhar.youtubetomp3/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://youtu.be/jNQXAC9IVRw https://youtu.be/YQHsXMglC9A'"
 sleep 4; shot start
-tap "Options"; sleep 2; shot options; tap "Done"; sleep 1
+tap "Wait"; sleep 1; tap "Options"; sleep 2; shot options; tap "Done"; sleep 1
 tap "Download MP3s"; sleep 3; tap "Allow"; sleep 4; shot begun
 adb shell input keyevent HOME; sleep 2; adb shell cmd statusbar expand-notifications; sleep 2; shot notification; adb shell cmd statusbar collapse
 sleep 60; adb shell cmd statusbar expand-notifications; sleep 2; shot after; adb shell cmd statusbar collapse
