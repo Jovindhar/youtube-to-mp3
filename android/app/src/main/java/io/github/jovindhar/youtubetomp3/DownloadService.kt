@@ -79,8 +79,9 @@ class DownloadService : Service() {
 
     private fun result(): Notification {
         val items = queue.items.value
+        val saved = items.count { it.state == State.Done }
         val failed = items.count { it.state == State.Failed }
-        return notification("${items.count { it.state == State.Done }} songs saved" + if (failed > 0) ", $failed failed" else "")
+        return notification((if (saved == 1) "1 song saved" else "$saved songs saved") + if (failed > 0) ", $failed failed" else "")
             .setAutoCancel(true).build()
     }
 

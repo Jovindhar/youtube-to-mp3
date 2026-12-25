@@ -130,7 +130,9 @@ class CoreTest {
         assertEquals(listOf("Björk", "東京", "Album", "Various", "1999", "7", "image/png"),
             listOf(tag.artist, tag.title, tag.album, tag.albumArtist, tag.year, tag.track, tag.albumImageMimeType))
         assertArrayEquals(png, tag.albumImage)
+        assertTrue("the sound is unchanged", to.readBytes().takeLast(from.length().toInt()) == from.readBytes().toList())
         Tags.write(to, from, Song("A", "B"), null)
+        assertEquals("the old tag is gone", 4 * 417 + 10 + 2 * (10 + 1 + 2 + 2), from.length().toInt())
         assertNull(Mp3File(from).id3v2Tag.albumImage)
         assertNull(Mp3File(from).id3v2Tag.album)
     }

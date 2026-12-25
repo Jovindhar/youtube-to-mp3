@@ -42,6 +42,7 @@ class DownloadQueue(
     private val settings: Settings,
     private val downloader: Downloader = Downloader(context),
     private val search: MusicBrainzSearch = MusicBrainzSearch(),
+    private val address: (id: String) -> String = { YouTubeLink(it, false).url },
 ) {
     // Jobs are only started and stopped on the main thread, so they can't get in each other's way.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -187,7 +188,7 @@ class DownloadQueue(
 
     private suspend fun download(id: String, folder: File, bitrate: Int): Download {
         change(id) { it.copy(state = State.Downloading, status = "Starting…") }
-        return downloader.download(YouTubeLink(id, false).url, folder, bitrate) { title, percent ->
+        return downloader.download(address(id), folder, bitrate) { title, percent ->
             change(id) {
                 when {
                     title != null -> it.copy(title = title)
