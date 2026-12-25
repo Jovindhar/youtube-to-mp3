@@ -86,15 +86,15 @@ class DownloadQueue(
             val unreadable = mutableListOf<String>()
             var added = 0
             var duplicates = parsed.duplicates
-            fun add(id: String, title: String) = if (add(id, title)) added++ else duplicates++
+            fun count(isNew: Boolean) = if (isNew) added++ else duplicates++
             for ((index, link) in parsed.links.withIndex()) {
                 if (!link.isPlaylist) {
-                    add(link.id, link.url)
+                    count(add(link.id, link.url))
                     continue
                 }
                 _preparing.value = "Reading playlist…"
                 try {
-                    downloader.listPlaylist(link.url).forEach { (id, title) -> add(id, title) }
+                    downloader.listPlaylist(link.url).forEach { (id, title) -> count(add(id, title)) }
                 } catch (_: DownloadException) {
                     unreadable += link.url
                 } catch (e: CancellationException) {
