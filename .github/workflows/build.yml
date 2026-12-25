@@ -92,7 +92,7 @@ jobs:
           arch: x86_64
           target: google_apis
           working-directory: android
-          script: ./probe.sh
+          script: ./gradlew connectedDebugAndroidTest
 
   release:
     needs: [windows, android, android-device]
