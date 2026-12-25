@@ -1,0 +1,4 @@
+<resources>
+    <color name="red">#D32F2F</color>
+    <style name="Theme.App" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
