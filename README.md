@@ -24,6 +24,8 @@ by their sound, or else by an exact match on artist and title. It then saves the
 - Songs you add from elsewhere are not changed: the fixed copy goes to the "Save to" folder.
 - Songs already in the "Save to" folder are fixed there, and the old version goes to the Recycle Bin.
 - Songs that are not recognised keep their name. "Open in Picard" lets you fix those by hand.
+- Songs without album art get the picture of their video instead. For music that wasn't downloaded with the
+  app, it looks for the video on YouTube, and only takes one with the same title, artist and about the same length.
 
 ## The Android app
 

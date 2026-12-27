@@ -27,6 +27,19 @@ public sealed class Downloader(string ytDlp, string deno, string ffmpegFolder, s
         return entries;
     }
 
+    /// <summary>Searches YouTube, which needs neither Deno nor FFmpeg.</summary>
+    public async Task<IReadOnlyList<FoundVideo>> SearchAsync(string text, CancellationToken ct)
+    {
+        var found = new List<FoundVideo>();
+        await RunAsync(["--flat-playlist", "--print", "%(id)s\t%(duration)s\t%(channel)s\t%(title)s", "ytsearch5:" + text], line =>
+        {
+            if (line.Split('\t', 4) is [var id, var length, var channel, var title]
+                && double.TryParse(length, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+                found.Add(new FoundVideo(id, title, channel, TimeSpan.FromSeconds(seconds)));
+        }, ct);
+        return found;
+    }
+
     /// <summary>Downloads and converts one video, and returns the path of the finished MP3.</summary>
     public async Task<string> DownloadAsync(string url, string outputFolder, int bitrate, bool coverArt,
         IProgress<DownloadUpdate> progress, CancellationToken ct)

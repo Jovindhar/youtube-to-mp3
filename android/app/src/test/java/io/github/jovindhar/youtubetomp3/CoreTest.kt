@@ -121,6 +121,14 @@ class CoreTest {
     }
 
     @Test
+    fun `takes the largest picture of a video`() {
+        val asked = mutableListOf<String>()
+        assertArrayEquals(byteArrayOf(1), VideoPicture.get("abc") { asked += it; if ("maxres" in it) throw FileNotFoundException() else byteArrayOf(1) })
+        assertEquals(listOf("https://i.ytimg.com/vi/abc/maxresdefault.jpg", "https://i.ytimg.com/vi/abc/hq720.jpg"), asked)
+        assertNull(VideoPicture.get("abc") { throw IOException("offline") })
+    }
+
+    @Test
     fun `replaces all tags`() {
         val frame = byteArrayOf(-1, -5, -112, 0) + ByteArray(413)
         val from = File.createTempFile("song", ".mp3").apply { writeBytes(frame + frame + frame + frame) }

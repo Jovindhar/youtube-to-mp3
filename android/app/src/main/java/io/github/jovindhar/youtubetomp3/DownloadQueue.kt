@@ -42,6 +42,7 @@ class DownloadQueue(
     private val settings: Settings,
     private val downloader: Downloader = Downloader(context),
     private val search: MusicBrainzSearch = MusicBrainzSearch(),
+    private val videoPicture: (id: String) -> ByteArray? = { VideoPicture.get(it) },
     private val address: (id: String) -> String = { YouTubeLink(it, false).url },
 ) {
     // Jobs are only started and stopped on the main thread, so they can't get in each other's way.
@@ -216,9 +217,11 @@ class DownloadQueue(
         }
         val cover = song?.let { search.cover(it) }
         val final = song ?: Naming.fromVideo(download.info)
+        var hasPicture = false
         val uri = withContext(Dispatchers.IO) {
-            val picture = cover ?: download.picture?.takeIf { options.videoPicture }?.readBytes()
+            val picture = cover ?: if (options.videoPicture) videoPicture(id) else null
             val tagged = File(download.mp3.parentFile, "tagged.mp3")
+            hasPicture = picture != null
             Tags.write(download.mp3, tagged, final, picture)
             store.save(tagged, SongNames.fileName(final.artist, final.title))
         }
@@ -230,7 +233,7 @@ class DownloadQueue(
                     trouble != null -> "Saved, but its name could not be checked"
                     !options.fixNames -> "Done"
                     song == null -> "Saved, but the song was not recognised"
-                    cover == null -> "Done, but no album art was found"
+                    !hasPicture -> "Done, but no album art was found"
                     else -> "Done"
                 })
         }

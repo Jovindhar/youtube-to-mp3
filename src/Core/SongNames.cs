@@ -46,10 +46,16 @@ public static partial class SongNames
     /// <summary>Reads artist and title from a file name such as "01 - Adele - Hello (Official Video)".</summary>
     public static (string Artist, string Title)? FromFileName(string name)
     {
+        return Dash().Split(CleanFileName(name), 2) is [{ Length: > 0 } artist, { Length: > 0 } title] ? (artist, title) : null;
+    }
+
+    /// <summary>Leaves out websites, track numbers and bit rates.</summary>
+    public static string CleanFileName(string name)
+    {
         // The junk can be stacked, as in "site.com - 01. Adele - Hello".
         name = name.Replace('_', ' ').Trim();
         for (var before = ""; before != name;) name = FileNameJunk().Replace(before = name, " ").Trim();
-        return Dash().Split(name, 2) is [{ Length: > 0 } artist, { Length: > 0 } title] ? (artist, title) : null;
+        return name;
     }
 
     /// <summary>What two spellings of the same name have in common: no case, accents, punctuation or "The".</summary>
