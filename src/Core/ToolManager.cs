@@ -26,6 +26,8 @@ public sealed class ToolManager(string folder, HttpClient http)
 
     private readonly ResumableDownload _download = new(http, folder);
     private readonly SemaphoreSlim _gettingPicard = new(1);
+    private readonly SemaphoreSlim _usingYtDlp = new(1);
+    private bool _ytDlpChecked;
 
     private static readonly TimeSpan YtDlpCheckEvery = TimeSpan.FromHours(20);
     private static readonly TimeSpan DenoMaxAge = TimeSpan.FromDays(60);
@@ -58,15 +60,38 @@ public sealed class ToolManager(string folder, HttpClient http)
 
     public async Task EnsureAsync(IProgress<string> status, CancellationToken ct)
     {
-        if (!File.Exists(YtDlp)) await UpdateYtDlpAsync(status, ct);
-        else if (IsOlderThan(CheckedStamp, YtDlpCheckEvery))
-            await TryRefresh(() => UpdateYtDlpAsync(status, ct));
+        await _usingYtDlp.WaitAsync(ct);
+        try { await EnsureYtDlpAsync(status, ct); }
+        finally { _usingYtDlp.Release(); }
 
         if (!HasFfmpeg) await InstallFfmpegAsync(status, ct);
 
         if (!File.Exists(Deno)) await InstallDenoAsync(status, ct);
         else if (IsOlderThan(Deno, DenoMaxAge))
             await TryRefresh(() => InstallDenoAsync(status, ct));
+    }
+
+    /// <summary>
+    /// Runs yt-dlp for something else than a download, and fetches it first if needed. It is only updated when
+    /// <see cref="EnsureAsync"/> hasn't done so yet, as there can be downloads after that, which are using it.
+    /// </summary>
+    public async Task<T> UseYtDlpAsync<T>(Func<Task<T>> use, IProgress<string> status, CancellationToken ct)
+    {
+        await _usingYtDlp.WaitAsync(ct);
+        try
+        {
+            if (!_ytDlpChecked || !File.Exists(YtDlp)) await EnsureYtDlpAsync(status, ct);
+            return await use();
+        }
+        finally { _usingYtDlp.Release(); }
+    }
+
+    private async Task EnsureYtDlpAsync(IProgress<string> status, CancellationToken ct)
+    {
+        if (!File.Exists(YtDlp)) await UpdateYtDlpAsync(status, ct);
+        else if (IsOlderThan(CheckedStamp, YtDlpCheckEvery))
+            await TryRefresh(() => UpdateYtDlpAsync(status, ct));
+        _ytDlpChecked = true;
     }
 
     public async Task EnsurePicardAsync(IProgress<string> status, CancellationToken ct)

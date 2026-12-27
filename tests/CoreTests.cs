@@ -202,9 +202,79 @@ public class CoreTests
         }
 
         var results = new List<FixResult>();
-        await new SongFixer(CrashingPicard(folder), folder.At("work"), Search("{}"))
+        await new SongFixer(CrashingPicard(folder), folder.At("work"), Search("{}"), (_, _, _) => Task.FromResult<byte[]?>(null))
             .FixAsync([new SongToFix(song, File.Delete)], folder.At("out"), (_, result) => results.Add(result), default);
         Assert.Equal([new FixResult(FixOutcome.Fixed, folder.At("out/Adele - Hello.mp3"))], results);
+    }
+
+    [Fact]
+    public async Task Unknown_songs_get_the_picture_of_their_video()
+    {
+        using var folder = new TempFolder();
+        byte[] frame = [0xFF, 0xFB, 0x90, 0, .. new byte[413]];
+        byte[] sound = [.. frame, .. frame, .. frame];
+        var elsewhere = folder.Write("in/My band - Our song.mp3", sound);
+        var inside = folder.Write("out/Other.mp3", sound);
+        var withArt = folder.Write("in/With art.mp3", sound);
+        Assert.True(SongTags.AddCover(withArt, [1]));
+        var searched = new List<string>();
+
+        var results = new Dictionary<int, FixResult>();
+        await new SongFixer(CrashingPicard(folder), folder.At("work"), Search("{}"), (_, file, _) =>
+            {
+                searched.Add(file);
+                return Task.FromResult<byte[]?>([0xFF, 0xD8, 7]);
+            })
+            .FixAsync([.. new[] { elsewhere, inside, withArt }.Select(file => new SongToFix(file, File.Delete))],
+                folder.At("out"), results.Add, default);
+
+        FixResult WithPicture(string file) => new(FixOutcome.NotRecognised, file, HasArt: true, HasNewArt: true);
+        Assert.Equal(WithPicture(folder.At("out/My band - Our song.mp3")), results[0]);
+        Assert.Equal(WithPicture(inside), results[1]);
+        Assert.Equal(new FixResult(FixOutcome.NotRecognised, withArt), results[2]);
+        Assert.Equal([elsewhere, inside], searched);
+        Assert.Equal(sound, File.ReadAllBytes(elsewhere)); // the original stays as it was
+        using var saved = TagLib.File.Create(inside);
+        Assert.Equal([0xFF, 0xD8, 7], saved.Tag.Pictures.Single().Data.Data);
+        Assert.Equal(2, Directory.GetFiles(folder.At("out")).Length);
+    }
+
+    [Theory]
+    [InlineData("My Band", "Our Song (Official Video)", 200, "official")] // the first one that fits
+    [InlineData("Our song", "My band", 200, "official")] // some files have it the wrong way round
+    [InlineData("My band", "Our song", 261, "audio")] // rather the one with the same length
+    [InlineData("Somebody", "Our song", 200, null)]
+    [InlineData("", "Our song", 260, "audio")]
+    [InlineData("", "Our song", 220, null)] // a title alone isn't enough
+    [InlineData("My band", "Another song", 200, null)]
+    public void Only_the_video_of_the_same_song_will_do(string artist, string title, int seconds, string? expected)
+    {
+        FoundVideo[] videos =
+        [
+            new("loop", "My Band - Our Song [1 hour]", "Loops", TimeSpan.FromHours(1)),
+            new("official", "My Band - Our Song (Official Video)", "MyBandVEVO", TimeSpan.FromSeconds(230)),
+            new("audio", "Our Song", "My Band - Topic", TimeSpan.FromSeconds(260)),
+        ];
+        Assert.Equal(expected, VideoPictures.Choose(videos, artist, SongNames.CleanTitle(title), TimeSpan.FromSeconds(seconds))?.Id);
+    }
+
+    [Theory]
+    [InlineData("Adele", "Hello (Official Video)", "x.mp3", "Adele", "Hello")]
+    [InlineData("", "", "01 - Adele - Hello [HD].mp3", "Adele", "Hello")]
+    [InlineData("", "", "07. Our_song 320kbps.mp3", "", "Our song")]
+    [InlineData("", "Our song", "track 7.mp3", "", "Our song")]
+    public void Songs_are_searched_by_tags_or_else_file_name(string artist, string title, string file, string expectedArtist, string expectedTitle) =>
+        Assert.Equal((expectedArtist, expectedTitle), VideoPictures.NameOf(new SongTags(artist, title, TimeSpan.Zero, false, false), file));
+
+    [Fact]
+    public async Task Without_youtube_there_is_no_picture()
+    {
+        var song = new SongTags("My band", "Our song", TimeSpan.FromSeconds(230), false, false);
+        IReadOnlyList<FoundVideo> found = [new("id", "My band - Our song", "", song.Length)];
+        var offline = new VideoPictures((_, _) => throw new DownloadException("offline", ""), new HttpClient());
+        Assert.Null(await offline.FindAsync(song, "x.mp3", default));
+        var pictures = new VideoPictures((_, _) => Task.FromResult(found), new HttpClient(new Answer("jpeg", timesBusy: 2)));
+        Assert.Equal("jpeg"u8.ToArray(), await pictures.FindAsync(song, "x.mp3", default)); // the third size
     }
 
     /// <summary>Crashes at once the first time, and the second time after it has written its log.</summary>

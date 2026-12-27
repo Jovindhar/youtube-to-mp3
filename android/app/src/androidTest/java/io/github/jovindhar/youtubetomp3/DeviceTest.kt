@@ -65,9 +65,11 @@ class DeviceTest {
             {"id": "r", "title": "25", "status": "Official", "date": "2015", "release-group": {"primary-type": "Album"},
              "media": [{"track": [{"number": "A2"}], "track-offset": 1}]}]}]}"""
         val picture = byteArrayOf(-1, -40, -1, 0, 0)
+        val videoPicture = byteArrayOf(-1, -40, -1, 0, 1)
         val search = MusicBrainzSearch({ if ("coverartarchive" in it) picture else answer.toByteArray() }, 0)
-        val queue = DownloadQueue(context, Settings(context), search = search, address = {
+        val queue = DownloadQueue(context, Settings(context), search = search, videoPicture = { videoPicture }, address = {
             if (it == "aaaaaaaaaaa") "http://127.0.0.1:${server.localPort}/Adele%20-%20Hello%20(Official%20Video).wav"
+            else if (it == "ccccccccccc") "http://127.0.0.1:${server.localPort}/Nobody%20-%20Unknown.wav"
             else "http://127.0.0.1:${silent.localPort}/x.wav"
         })
         fun onMain(run: () -> Unit) = InstrumentationRegistry.getInstrumentation().runOnMainSync(run)
@@ -83,13 +85,26 @@ class DeviceTest {
         try {
             val media = MediaMetadataRetriever().apply { setDataSource(context, song.song) }
             assertEquals("25", media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM))
+            assertArrayEquals(picture, media.embeddedPicture)
             assertEquals("2", media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER))
         } finally {
             context.contentResolver.delete(song.song!!, null, null)
         }
 
+        onMain {
+            queue.links.value = "https://youtu.be/ccccccccccc"
+            queue.start()
+        }
+        val unknown = withTimeout(120_000) { queue.items.first { all -> all.any { it.id == "ccccccccccc" && it.state.finished } }.last() }
+        assertEquals(listOf("Nobody - Unknown", "Saved, but the song was not recognised"), listOf(unknown.title, unknown.status))
+        try {
+            assertArrayEquals(videoPicture, MediaMetadataRetriever().apply { setDataSource(context, unknown.song) }.embeddedPicture)
+        } finally {
+            context.contentResolver.delete(unknown.song!!, null, null)
+        }
+
         onMain { queue.cancelAll() }
-        withTimeout(20_000) { queue.items.first { all -> all.last().state == State.Cancelled } }
+        withTimeout(20_000) { queue.items.first { all -> all.first { it.id == "bbbbbbbbbbb" }.state == State.Cancelled } }
         delay(1000) // for the clearing up
         assertFalse(queue.active)
         assertEquals(emptyList<File>(), File(context.cacheDir, "work").listFiles().orEmpty().toList())

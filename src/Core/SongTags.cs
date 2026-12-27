@@ -31,6 +31,21 @@ public sealed record SongTags(string Artist, string Title, TimeSpan Length, bool
         catch (Exception e) when (IsUnusable(e)) { } // Picard then only has the sound to go by, as before
     }
 
+    /// <summary>Adds a JPEG as the cover. Returns false when this kind of file can't hold one.</summary>
+    public static bool AddCover(string file, byte[] picture)
+    {
+        try
+        {
+            using (var song = TagLib.File.Create(file))
+            {
+                song.Tag.Pictures = [new TagLib.Picture(picture) { Type = TagLib.PictureType.FrontCover, MimeType = "image/jpeg" }];
+                song.Save();
+            }
+            return Read(file) is { HasArt: true };
+        }
+        catch (Exception e) when (IsUnusable(e)) { return false; }
+    }
+
     private static bool IsUnusable(Exception e) => e is TagLib.CorruptFileException or TagLib.UnsupportedFormatException
         or IOException or UnauthorizedAccessException;
 }

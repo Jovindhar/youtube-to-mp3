@@ -24,7 +24,7 @@ data class VideoInfo(
     val seconds: Int = 0,
 )
 
-class Download(val mp3: File, val info: VideoInfo, val picture: File?)
+class Download(val mp3: File, val info: VideoInfo)
 
 /** Runs yt-dlp to list playlists and turn one video into one MP3. */
 class Downloader(private val context: Context) {
@@ -73,7 +73,6 @@ class Downloader(private val context: Context) {
             .addOption("--no-playlist")
             .addOption("--format", "bestaudio/best")
             .addOption("--extract-audio").addOption("--audio-format", "mp3").addOption("--audio-quality", "${bitrate}K")
-            .addOption("--write-thumbnail").addOption("--convert-thumbnails", "jpg")
             .addOption("--paths", folder.path).addOption("--output", "audio.%(ext)s")
             .addOption("--no-simulate").addOption("--progress").addOption("--newline")
             .addOption("--print", "before_dl:$INFO%(.{title,channel,uploader,artist,track,duration})j")
@@ -86,7 +85,7 @@ class Downloader(private val context: Context) {
         val mp3 = File(folder, "audio.mp3")
         val known = info
         if (!mp3.exists() || known == null) throw DownloadException("No MP3 was produced", "yt-dlp finished without creating an MP3 file.")
-        return Download(mp3, known, File(folder, "audio.jpg").takeIf(File::exists))
+        return Download(mp3, known)
     }
 
     private suspend fun run(request: YoutubeDLRequest, onLine: (String) -> Unit = {}): String {

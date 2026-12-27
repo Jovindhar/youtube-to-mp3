@@ -10,13 +10,16 @@ public sealed record SongToFix(string File, Action<string> Discard);
 public enum FixOutcome { Fixed, NotRecognised, Failed }
 
 /// <param name="File">Where the song is now.</param>
-public sealed record FixResult(FixOutcome Outcome, string File, bool HasArt = false, string? Error = null);
+/// <param name="HasNewArt">True when a song that was not recognised got the picture of its video.</param>
+public sealed record FixResult(FixOutcome Outcome, string File, bool HasArt = false, string? Error = null, bool HasNewArt = false);
 
 /// <summary>
 /// Names songs, fills in their tags and adds album art by running MusicBrainz Picard out of sight.
 /// Picard works on copies, because its changes cannot be undone and a run may be cancelled half-way.
 /// </summary>
-public sealed partial class SongFixer(string picard, string workFolder, MusicBrainzSearch search)
+/// <param name="findPicture">Finds another picture for a song (given its tags and file) without album art, or returns null.</param>
+public sealed partial class SongFixer(string picard, string workFolder, MusicBrainzSearch search,
+    Func<SongTags, string, CancellationToken, Task<byte[]?>> findPicture)
 {
     // The release types and countries steer Picard to the original album in its usual edition, because
     // a popular song is also on dozens of compilations.
@@ -59,7 +62,7 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
     /// <summary>
     /// Fixes a batch of songs, and reports each by its index as soon as it is settled. A recognised song that
     /// is already in the output folder is replaced; one from anywhere else is left alone, and its fixed copy
-    /// is saved to the output folder.
+    /// is saved to the output folder. The same goes for a song that is not recognised but gets a picture.
     /// </summary>
     public async Task FixAsync(IReadOnlyList<SongToFix> songs, string outputFolder, Action<int, FixResult> report, CancellationToken ct)
     {
@@ -91,9 +94,9 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
                     var tags = SongTags.Read(job.Copy);
                     if (tags is { ByPicard: true })
                     {
-                        if (tags.HasArt || trouble is null || round == MaxRounds) Settle(job, Save(job, tags, outputFolder));
+                        if (tags.HasArt || trouble is null || round == MaxRounds) Settle(job, await SaveAsync(job, tags, outputFolder, ct));
                     }
-                    else if (tags is null || job.SearchedByName && trouble is null) Settle(job, NotRecognised(job));
+                    else if (tags is null || job.SearchedByName && trouble is null) Settle(job, await NotRecognisedAsync(job, outputFolder, ct));
                 }
                 if (round == MaxRounds) break;
 
@@ -106,7 +109,7 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
                         var match = await FindByNameAsync(tags, job.Song.File, ct);
                         job.SearchedByName = true;
                         if (match is not null) SongTags.Identify(job.Copy, match);
-                        else if (trouble is null) Settle(job, NotRecognised(job));
+                        else if (trouble is null) Settle(job, await NotRecognisedAsync(job, outputFolder, ct));
                     }
                     catch (HttpRequestException) { break; } // it won't answer for the other songs either
                 }
@@ -119,12 +122,30 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         }
     }
 
-    private static FixResult NotRecognised(Job job) => new(FixOutcome.NotRecognised, job.Song.File);
-
-    private static FixResult Save(Job job, SongTags tags, string outputFolder)
+    private async Task<FixResult> NotRecognisedAsync(Job job, string outputFolder, CancellationToken ct)
     {
-        if (tags.Title == "") return NotRecognised(job);
-        try { return new FixResult(FixOutcome.Fixed, Place(job.Copy, job.Song, outputFolder, tags), tags.HasArt); }
+        var unchanged = new FixResult(FixOutcome.NotRecognised, job.Song.File);
+        if (SongTags.Read(job.Copy) is not { HasArt: false } tags || await findPicture(tags, job.Song.File, ct) is not { } picture) return unchanged;
+        try
+        {
+            // The copy can hold leftovers of the search for its name.
+            await Task.Run(() => File.Copy(job.Song.File, job.Copy, true), ct);
+            File.SetAttributes(job.Copy, FileAttributes.Normal);
+            if (!SongTags.AddCover(job.Copy, picture)) return unchanged;
+            var file = Place(job.Copy, job.Song, outputFolder, Path.GetFileNameWithoutExtension(job.Song.File));
+            return unchanged with { File = file, HasArt = true, HasNewArt = true };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) 
+        {
+            return new FixResult(FixOutcome.Failed, job.Song.File, Error: e.Message);
+        }
+    }
+
+    private async Task<FixResult> SaveAsync(Job job, SongTags tags, string outputFolder, CancellationToken ct)
+    {
+        if (tags.Title == "") return await NotRecognisedAsync(job, outputFolder, ct);
+        var hasArt = tags.HasArt || await findPicture(tags, job.Song.File, ct) is { } picture && SongTags.AddCover(job.Copy, picture);
+        try { return new FixResult(FixOutcome.Fixed, Place(job.Copy, job.Song, outputFolder, SongFiles.NameFor(tags.Artist, tags.Title)), hasArt); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return new FixResult(FixOutcome.Failed, job.Song.File, Error: e.Message);
@@ -152,9 +173,8 @@ public sealed partial class SongFixer(string picard, string workFolder, MusicBra
         return copy;
     }
 
-    private static string Place(string copy, SongToFix song, string outputFolder, SongTags tags)
+    private static string Place(string copy, SongToFix song, string outputFolder, string name)
     {
-        var name = SongFiles.NameFor(tags.Artist, tags.Title);
         if (!SongFiles.IsInside(song.File, outputFolder)) return SongFiles.MoveToFreeName(copy, outputFolder, name);
 
         // The fixed song is brought to the right drive before the old one goes, so a full disk loses nothing.

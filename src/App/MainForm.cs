@@ -33,7 +33,7 @@ internal sealed class MainForm : Form
     };
     private readonly TextBox _folder = new() { Dock = DockStyle.Fill, ReadOnly = true };
     private readonly ComboBox _quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
-    private readonly CheckBox _cover = new() { Text = "Use the video picture as cover", AutoSize = true };
+    private readonly CheckBox _cover = new() { Text = "Use the video picture if there is no album art", AutoSize = true };
     private readonly CheckBox _fixNames = new() { Text = "Fix names and add album art", AutoSize = true };
     private readonly Button _download = new() { Text = "Download MP3s", Font = new Font("Segoe UI", 9.75f, FontStyle.Bold) };
     private readonly Button _addMusic = new() { Text = "Fix music I already have…" };
@@ -54,7 +54,10 @@ internal sealed class MainForm : Form
         http.DefaultRequestHeaders.UserAgent.ParseAdd("SongNamer/1.0");
         _tools = new ToolManager(_files.Tools, http);
         _downloader = new Downloader(_tools.YtDlp, _tools.Deno, _tools.FfmpegFolder, _files.Work);
-        _fixer = new SongFixer(_tools.Picard, _files.Work, MusicBrainzSearch.Online());
+        var pictures = new VideoPictures((text, ct) =>
+            _tools.UseYtDlpAsync(() => _downloader.SearchAsync(text, ct), new Progress<string>(), ct), http);
+        _fixer = new SongFixer(_tools.Picard, _files.Work, MusicBrainzSearch.Online(), async (song, file, ct) =>
+            _settings.CoverArt ? await pictures.FindAsync(song, file, ct) : null);
 
         Text = "YouTube to MP3";
         Font = new Font("Segoe UI", 9f);
@@ -513,6 +516,11 @@ internal sealed class MainForm : Form
                 _history[item.Id] = result.File;
                 _history[result.File] = result.File; // so that adding the folder later skips it
                 item.Set(ItemState.Done, result.HasArt ? "Done" : "Done, but no album art was found", 100, result.File);
+                break;
+            case FixOutcome.NotRecognised when result.HasNewArt:
+                _history[item.Id] = result.File;
+                _history[result.File] = result.File;
+                item.Set(ItemState.Done, "Not recognised, but got the picture of its video", 100, result.File, notRecognised: true);
                 break;
             case FixOutcome.NotRecognised:
                 item.Set(ItemState.Done, item.IsDownload ? "Saved, but the song was not recognised" : "Not recognised, so left as it was",
