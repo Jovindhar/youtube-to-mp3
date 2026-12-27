@@ -29,6 +29,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    environment: ANDROID_KEYSTORE_PASSWORD # holds both secrets, in spite of its name
     defaults:
       run:
         working-directory: android

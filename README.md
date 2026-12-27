@@ -56,5 +56,6 @@ The Android app needs JDK 17 or newer and the Android SDK:
     ./gradlew connectedDebugAndroidTest   # with a phone or emulator
 
 It contains Python and FFmpeg, and keeps yt-dlp up to date by itself. Releases are signed with the
-repository secrets `ANDROID_KEYSTORE` (a PKCS12 file in base64, with the key `app`) and `ANDROID_KEYSTORE_PASSWORD`.
+secrets `ANDROID_KEYSTORE` (a PKCS12 file in base64, with the key `app`) and `ANDROID_KEYSTORE_PASSWORD`,
+which are in the GitHub environment that is also called `ANDROID_KEYSTORE_PASSWORD`.
 Without those, a release only holds the .exe.
