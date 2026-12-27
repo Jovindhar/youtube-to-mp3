@@ -45,9 +45,11 @@ public sealed class VideoPictures(Func<string, CancellationToken, Task<IReadOnly
         return (from video in videos
                 let words = SongNames.Key(video.Title)
                 let difference = (video.Length - length).Duration()
+                let isOwnChannel = artists.Any(SongNames.Key(video.Channel).Contains)
                 where words.Contains(titleKey) && difference <= tolerance
-                where artists.Count == 0 || artists.Any((words + "|" + SongNames.Key(video.Channel)).Contains)
-                orderby difference > TimeSpan.FromSeconds(10) // the same recording first, then in YouTube's order
+                where artists.Count == 0 || isOwnChannel || artists.Any(words.Contains)
+                // The artist's own videos have better pictures than those with lyrics, and "Adele - Topic" has the real cover.
+                orderby !isOwnChannel, difference > TimeSpan.FromSeconds(10)
                 select video).FirstOrDefault();
     }
 

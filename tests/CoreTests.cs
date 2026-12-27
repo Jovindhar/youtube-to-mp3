@@ -240,8 +240,8 @@ public class CoreTests
     }
 
     [Theory]
-    [InlineData("My Band", "Our Song (Official Video)", 200, "official")] // the first one that fits
-    [InlineData("Our song", "My band", 200, "official")] // some files have it the wrong way round
+    [InlineData("My Band", "Our Song (Official Video)", 200, "official")] // not the lyrics, even if their length is right
+    [InlineData("Our song", "My band", 200, "lyrics")] // some files have it the wrong way round
     [InlineData("My band", "Our song", 261, "audio")] // rather the one with the same length
     [InlineData("Somebody", "Our song", 200, null)]
     [InlineData("", "Our song", 260, "audio")]
@@ -251,6 +251,7 @@ public class CoreTests
     {
         FoundVideo[] videos =
         [
+            new("lyrics", "My Band - Our Song (Lyrics)", "7clouds", TimeSpan.FromSeconds(200)),
             new("loop", "My Band - Our Song [1 hour]", "Loops", TimeSpan.FromHours(1)),
             new("official", "My Band - Our Song (Official Video)", "MyBandVEVO", TimeSpan.FromSeconds(230)),
             new("audio", "Our Song", "My Band - Topic", TimeSpan.FromSeconds(260)),
